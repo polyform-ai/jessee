@@ -4,7 +4,7 @@ public struct DirectOpenAIClient: Sendable {
   public static let transcriptionModel = "whisper-1"
   public static let storyModel = "gpt-5.6-sol"
   static let storyOutputJSON = """
-    {"title":"string","sourceURL":"string or null","documentType":"string","entryLabel":"singular string","summary":"string","keyPoints":["string"],"entries":[{"startSeconds":0,"endSeconds":5,"screenshotTimeSeconds":4.5,"title":"string","narrative":"string","transcript":"string"}]}
+    {"title":"string","sourceURL":"string or null","documentType":"string","entryLabel":"singular string","summary":"string","keyPoints":["string"],"contextSegments":[],"entries":[{"startSeconds":0,"endSeconds":5,"screenshotTimeSeconds":4.5,"referenceScreenshotTimeSeconds":null,"clarificationQuestion":null,"targetEntryId":null,"coveredSegments":[],"title":"string","narrative":"string","transcript":"string"}]}
     """
   static let storyPrompt = """
     Turn a narrated screen recording into a polished visual document that can replace watching the video.
@@ -14,8 +14,9 @@ public struct DirectOpenAIClient: Sendable {
     \(storyOutputJSON)
     Infer the best document structure from the speaker's actual purpose. Choose documentType and entryLabel freely; they are open-ended labels, not an enum. Tutorial, issue report, review notes, decision log, and their entry labels are examples only, not a fixed list.
     Do not force the recording into sequential steps. If it teaches a process, use ordered instructional entries. If it collects issues, feedback, findings, requests, decisions, examples, or other items, give every distinct item its own entry even when related or mentioned briefly. For thematic explanations, create the clearest standalone sections. Before returning JSON, audit the full transcript so no meaningful item is merged away or dropped.
+    First inventory every substantive passage in the full transcript. Reconcile later corrections with the earlier proposal and distinguish alternatives from decisions. For “this”, “here”, and similar references, identify the exact word time and the visible target. When there are no screenshot options, propose screenshotTimeSeconds at the pointing phrase and optionally referenceScreenshotTimeSeconds for the demonstrated alternative. Use a concise clarificationQuestion only when a material ambiguity survives later narration. Never guess the referent.
     Use the transcript timestamps. Keep each entry focused and choose boundaries that make a useful screenshot possible.
-    For every entry, choose screenshotTimeSeconds from the exact available screenshot times. When imageAttached is true for any screenshot, choose only among those attached images. Choose the image that best proves the point, not merely the image nearest the end of the entry. Prefer a clearly marked-up image or a stable resulting state. Avoid loading skeletons, blank transitions, and incidental clicks unless the missing or empty state is itself the issue. If the narration contrasts two materially different states, make separate entries so each state has its own visual evidence.
+    When screenshot options exist, choose screenshotTimeSeconds from the exact available times. When imageAttached is true for any screenshot, choose only among those attached images. Choose the image that best proves the point, not merely the image nearest the end of the entry. Prefer a clearly marked-up image or a stable resulting state. Avoid loading skeletons, blank transitions, and incidental clicks unless the missing or empty state is itself the issue. If the narration contrasts two materially different states, make separate entries so each state has its own visual evidence.
     If a browser address is clearly visible, set sourceURL to the most specific readable HTTP or HTTPS URL. A clearly readable host may be normalized to https://host. Otherwise return null. Never infer a URL from unrelated page copy.
     """
 
@@ -145,9 +146,10 @@ public struct DirectOpenAIClient: Sendable {
     frames: [CapturedFrame],
     captureDirectory: URL,
     round: Int,
-    apiKey: String
+    apiKey: String,
+    includeScreenshotPixels: Bool = true
   ) async throws -> StoryDocument {
-    let imageAttachments = frames.compactMap { frame -> (CapturedFrame, Data)? in
+    let imageAttachments = (includeScreenshotPixels ? frames : []).compactMap { frame -> (CapturedFrame, Data)? in
       let imageURL = captureDirectory.appendingPathComponent(frame.filename)
       guard let data = try? Data(contentsOf: imageURL) else { return nil }
       return (frame, data)
@@ -204,7 +206,9 @@ public struct DirectOpenAIClient: Sendable {
     let eligibleFrames = attachedFrames.isEmpty ? frames : attachedFrames
     return StoryRefinement.document(
       from: draft, eligibleFrames: eligibleFrames,
-      defaultDocumentType: story.documentType, defaultEntryLabel: story.entryLabel)
+      defaultDocumentType: story.documentType, defaultEntryLabel: story.entryLabel,
+      targetEntryIDs: round == 3 ? Set(story.steps.map(\.id)) : [],
+      auditSegments: round == 2 ? transcript.segments : nil)
   }
 
   private func checkedData(for request: URLRequest, operation: String) async throws -> Data {
@@ -235,6 +239,7 @@ public struct DirectOpenAIClient: Sendable {
   ) throws -> String {
     let context: [String: Any] = [
       "transcriptText": transcript.text,
+      "pointingWords": StoryRefinement.pointingWords(in: transcript).map { ["word": $0.word, "start": $0.start] },
       "transcriptSegments": transcript.segments.map {
         ["start": $0.start, "end": $0.end, "text": $0.text]
       },

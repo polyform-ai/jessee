@@ -199,3 +199,14 @@ test("multiple section photos preserve order and separate annotations through se
       annotations: image.annotations.map((a) => ({ height: a.height, width: a.width, y: a.y, x: a.x, kind: a.kind, id: a.id })) }))
   })) }), before);
 });
+
+test("a crop clips and translates annotations, including partial redactions", async () => {
+  const { annotationsInsideCrop } = await import("../src/annotationCoordinates.ts");
+  const region = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
+  const annotations = [
+    { id: "edge", kind: "redaction", x: 0, y: 0.375, width: 0.5, height: 0.25 },
+    { id: "outside", kind: "highlight", x: 0, y: 0, width: 0.125, height: 0.125 }
+  ];
+  assert.deepEqual(annotationsInsideCrop(annotations, region),
+    [{ id: "edge", kind: "redaction", x: 0, y: 0.25, width: 0.5, height: 0.5 }]);
+});

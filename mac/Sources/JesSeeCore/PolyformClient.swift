@@ -236,13 +236,14 @@ public struct PolyformClient: Sendable {
     frames: [CapturedFrame],
     captureDirectory: URL,
     round: Int,
-    accessToken: String
+    accessToken: String,
+    includeScreenshotPixels: Bool = true
   ) async throws -> StoryDocument {
     guard let storyWorkflowURL = configuration.storyWorkflowURL else {
       throw PolyformClientError.invalidResponse(
         "This JesSee build is waiting for the Polyform story workflow.")
     }
-    let imageAttachments = frames.compactMap { frame -> (CapturedFrame, WorkflowAttachment)? in
+    let imageAttachments = (includeScreenshotPixels ? frames : []).compactMap { frame -> (CapturedFrame, WorkflowAttachment)? in
       let url = captureDirectory.appendingPathComponent(frame.filename)
       guard let data = try? Data(contentsOf: url) else { return nil }
       return (
@@ -270,7 +271,9 @@ public struct PolyformClient: Sendable {
     let eligibleFrames = attachedFrames.isEmpty ? frames : attachedFrames
     return StoryRefinement.document(
       from: response.result, eligibleFrames: eligibleFrames,
-      defaultDocumentType: story.documentType, defaultEntryLabel: story.entryLabel)
+      defaultDocumentType: story.documentType, defaultEntryLabel: story.entryLabel,
+      targetEntryIDs: round == 3 ? Set(story.steps.map(\.id)) : [],
+      auditSegments: round == 2 ? transcript.segments : nil)
   }
 
   public func publishPDF(at fileURL: URL, accessToken: String) async throws -> ManagedUpload {

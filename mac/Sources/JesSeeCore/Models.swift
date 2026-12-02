@@ -113,6 +113,9 @@ public struct StoryStep: Codable, Sendable, Equatable, Identifiable {
   public var imageFilename: String?
   public var imageAnnotations: [StoryAnnotation]
   public var additionalImages: [StoryImage]
+  public var clarificationQuestion: String?
+  public var clarificationAnswer: String?
+  public var evidenceTimes: [Double]?
 
   public var images: [StoryImage] {
     (imageFilename.map { [StoryImage(filename: $0, annotations: imageAnnotations)] } ?? [])
@@ -153,7 +156,7 @@ public struct StoryStep: Codable, Sendable, Equatable, Identifiable {
     case transcript
     case imageFilename
     case imageAnnotations
-    case additionalImages
+    case additionalImages, clarificationQuestion, clarificationAnswer, evidenceTimes
   }
 
   public init(from decoder: any Decoder) throws {
@@ -173,6 +176,9 @@ public struct StoryStep: Codable, Sendable, Equatable, Identifiable {
       additionalImages: try container.decodeIfPresent([StoryImage].self, forKey: .additionalImages)
         ?? []
     )
+    clarificationQuestion = try container.decodeIfPresent(String.self, forKey: .clarificationQuestion)
+    clarificationAnswer = try container.decodeIfPresent(String.self, forKey: .clarificationAnswer)
+    evidenceTimes = try container.decodeIfPresent([Double].self, forKey: .evidenceTimes)
   }
 }
 
@@ -290,6 +296,7 @@ public struct StoryDocument: Codable, Sendable, Equatable {
   public var summaryHTML: String?
   public var keyPoints: [StoryKeyPoint]
   public var steps: [StoryStep]
+  public var reviewGaps: [TranscriptSegment]?
 
   public init(
     title: String, sourceURL: String? = nil, documentType: String? = nil,

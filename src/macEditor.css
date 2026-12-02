@@ -159,3 +159,14 @@ button:disabled { opacity: .38; cursor: default; }
   [data-story-overview], [data-story-step] { padding-left: 28px; padding-right: 28px; }
   .toolbar-tip { display: none; }
 }
+
+.review-panel { margin: 14px 0; padding: 16px 20px; background: #fff; border: 1px solid #dedde8; border-radius: 12px; }
+.review-panel h2 { margin: 0; font-size: 18px; }
+.review-panel label { display: block; margin: 14px 0 8px; font-weight: 550; }
+.review-panel textarea { display: block; width: 100%; margin-top: 6px; min-height: 54px; font: inherit; }
+.review-panel summary { cursor: pointer; font-weight: 600; }
+.transcript-scroll { max-height: 290px; overflow: auto; }
+.transcript-scroll time { color: #625b76; font-variant-numeric: tabular-nums; margin-right: 8px; }
+.frame-narration { font-size: 13px; }
+mark { background: #fff0ad; color: inherit; }
+.markup-stage .crop-box { pointer-events: none; border: 2px solid white; outline: 1px solid #5148bc; box-shadow: 0 0 0 2000px #15131d66; }

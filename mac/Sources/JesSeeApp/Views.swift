@@ -952,7 +952,13 @@ private struct CaptureDetailView: View {
         let directory = loadedStory.workspace.directoryURL(for: record)
         StoryWebEditor(
           story: loadedStory.document, record: record, directoryURL: directory,
-          totalEstimatedCostSaved: totalEstimatedCostSaved
+          totalEstimatedCostSaved: totalEstimatedCostSaved,
+          reviewTranscript: { story in
+            try await store.reviewTranscript(story, record: record, workspace: loadedStory.workspace)
+          },
+          reviseSection: { step in
+            try await store.reviseSection(step, record: record, workspace: loadedStory.workspace)
+          }
         ) {
           updatedStory, action, completion in
           let actionWorkspace = loadedStory.workspace

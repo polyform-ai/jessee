@@ -29,19 +29,19 @@ public enum StoryProcessingService: Sendable {
     }
   }
 
-  func refineStory(
+  public func refineStory(
     _ story: StoryDocument, transcript: TranscriptDocument, frames: [CapturedFrame],
-    captureDirectory: URL, round: Int
+    captureDirectory: URL, round: Int, includeScreenshotPixels: Bool = true
   ) async throws -> StoryDocument {
     switch self {
     case .polyform(let client, let accessToken):
       try await client.refineStory(
         story, transcript: transcript, frames: frames, captureDirectory: captureDirectory,
-        round: round, accessToken: accessToken)
+        round: round, accessToken: accessToken, includeScreenshotPixels: includeScreenshotPixels)
     case .openAI(let client, let apiKey):
       try await client.refineStory(
         story, transcript: transcript, frames: frames, captureDirectory: captureDirectory,
-        round: round, apiKey: apiKey)
+        round: round, apiKey: apiKey, includeScreenshotPixels: includeScreenshotPixels)
     }
   }
 }
@@ -87,66 +87,58 @@ public struct CaptureProcessor: Sendable {
       record.transcriptFilename = "transcript.json"
       try await update(&record, stage: .choosingImages, onProgress: onProgress)
 
-      let times = MediaTools.frameTimes(
-        duration: details.duration,
-        segments: transcript.segments,
-        notableTimes: record.recordingMarkups?.map(\.createdAtSeconds) ?? []
-      )
-      let frames = try await MediaTools.extractFrames(
-        from: mediaURL,
-        times: times,
-        to: directory.appendingPathComponent("screenshots", isDirectory: true),
-        recordingMarkups: record.recordingMarkups ?? [],
-        recordingGeometry: record.recordingGeometry ?? []
-      )
-      record.imageFilenames = frames.map(\.filename)
-      record.imageTimes = Dictionary(uniqueKeysWithValues: frames.map { ($0.filename, $0.seconds) })
-      try await update(&record, stage: .creatingStory, onProgress: onProgress)
-
+      // Inventory the narration before selecting images so a sparse visual sample
+      // cannot decide which requests make it into the draft.
       var story = try await service.createStory(
-        transcript: transcript,
-        frames: frames,
-        captureDirectory: directory,
-        includeScreenshotPixels: includeScreenshotPixels
-      )
-      if includeScreenshotPixels {
-        var selectionFrames = frames
-        for round in 1...StoryRefinement.maximumRounds {
-          let selectedFrames = StoryRefinement.selectedFrames(for: story, in: selectionFrames)
-          let candidateTimes = StoryRefinement.candidateTimes(
-            for: story, frames: selectionFrames, duration: details.duration
-          ).filter { candidate in
-            !selectedFrames.contains(where: { abs($0.seconds - candidate) < 0.35 })
-          }
-          guard !candidateTimes.isEmpty || !selectedFrames.isEmpty else { break }
-          do {
-            let nearbyFrames = try await MediaTools.extractFrames(
-              from: mediaURL,
-              times: candidateTimes,
-              to: directory.appendingPathComponent("screenshots", isDirectory: true),
-              recordingMarkups: record.recordingMarkups ?? [],
-              recordingGeometry: record.recordingGeometry ?? [],
-              filenamePrefix: "refine-\(round)"
-            )
-            record.imageFilenames.append(contentsOf: nearbyFrames.map(\.filename))
-            var imageTimes = record.imageTimes ?? [:]
-            for frame in nearbyFrames { imageTimes[frame.filename] = frame.seconds }
-            record.imageTimes = imageTimes
-            let refinementFrames = (selectedFrames + nearbyFrames).sorted { $0.seconds < $1.seconds }
-            story = try await service.refineStory(
-              story,
-              transcript: transcript,
-              frames: refinementFrames,
-              captureDirectory: directory,
-              round: round)
-            selectionFrames = refinementFrames
-          } catch is CancellationError {
-            throw CancellationError()
-          } catch {
-            break
+        transcript: transcript, frames: [], captureDirectory: directory, includeScreenshotPixels: false)
+      let markTimes = record.recordingMarkups?.map(\.createdAtSeconds) ?? []
+      let screenshotDirectory = directory.appendingPathComponent("screenshots", isDirectory: true)
+      var frames: [CapturedFrame] = []
+      var reviewed: [StoryStep] = []
+      try await update(&record, stage: .creatingStory, onProgress: onProgress)
+      for start in stride(from: 0, to: story.steps.count, by: 2) {
+        var batch = story
+        batch.steps = Array(story.steps[start..<min(start + 2, story.steps.count)])
+        let times = StoryRefinement.evidenceTimes(
+          for: batch.steps, transcript: transcript, markTimes: markTimes, duration: details.duration)
+        let batchFrames = try await MediaTools.extractFrames(
+          from: mediaURL, times: times, to: screenshotDirectory,
+          recordingMarkups: record.recordingMarkups ?? [], recordingGeometry: record.recordingGeometry ?? [],
+          filenamePrefix: "evidence-\(start)")
+        frames += batchFrames
+        if includeScreenshotPixels && !batchFrames.isEmpty {
+          let visual = try await service.refineStory(
+            batch, transcript: transcript, frames: batchFrames, captureDirectory: directory, round: 1)
+          reviewed += visual.steps.isEmpty ? batch.steps : visual.steps
+        } else {
+          reviewed += batch.steps.map { step in
+            var entry = step
+            entry.imageFilename = MediaTools.nearestFrame(
+              to: step.evidenceTimes?.first ?? step.endSeconds, frames: batchFrames)?.filename
+            return entry
           }
         }
       }
+      story.steps = reviewed
+      // Always audit the assembled story, including recordings processed in text-only mode.
+      // Supply the verified image times as metadata without re-uploading all the pixels.
+      var audited = try await service.refineStory(
+        story, transcript: transcript, frames: frames, captureDirectory: directory,
+        round: 2, includeScreenshotPixels: false)
+      if !audited.steps.isEmpty, audited.reviewGaps?.isEmpty == false {
+        let checked = try await service.refineStory(
+          audited, transcript: transcript, frames: frames, captureDirectory: directory,
+          round: 2, includeScreenshotPixels: false)
+        if !checked.steps.isEmpty, (checked.reviewGaps?.count ?? 0) <= (audited.reviewGaps?.count ?? 0) {
+          audited = checked
+        }
+      }
+      guard !audited.steps.isEmpty else {
+        throw JesSeeError.invalidResponse("The transcript review returned an empty story.")
+      }
+      story = audited
+      record.imageFilenames = frames.map(\.filename)
+      record.imageTimes = Dictionary(uniqueKeysWithValues: frames.map { ($0.filename, $0.seconds) })
       if let capturedSourceURL = PolyformClient.normalizedWebURL(record.sourceURL) {
         story.sourceURL = capturedSourceURL
       }
