@@ -126,13 +126,19 @@ public struct CaptureProcessor: Sendable {
         story, transcript: transcript, frames: frames, captureDirectory: directory,
         round: 2, includeScreenshotPixels: false)
       if !audited.steps.isEmpty, audited.reviewGaps?.isEmpty == false {
-        let checked = try await service.refineStory(
-          audited, transcript: transcript, frames: frames, captureDirectory: directory,
-          round: 2, includeScreenshotPixels: false)
-        let previousGaps = Set((audited.reviewGaps ?? []).map(\.id))
-        let remainingGaps = Set((checked.reviewGaps ?? []).map(\.id))
-        if !checked.steps.isEmpty, remainingGaps.isStrictSubset(of: previousGaps) {
-          audited = checked
+        do {
+          let checked = try await service.refineStory(
+            audited, transcript: transcript, frames: frames, captureDirectory: directory,
+            round: 2, includeScreenshotPixels: false)
+          let previousGaps = Set((audited.reviewGaps ?? []).map(\.id))
+          let remainingGaps = Set((checked.reviewGaps ?? []).map(\.id))
+          if !checked.steps.isEmpty, remainingGaps.isStrictSubset(of: previousGaps) {
+            audited = checked
+          }
+        } catch {
+          if error is CancellationError { throw error }
+          try Task.checkCancellation()
+          // Gap repair is optional. Keep the completed audit and its visible gaps.
         }
       }
       guard !audited.steps.isEmpty else {
