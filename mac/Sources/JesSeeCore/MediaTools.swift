@@ -211,7 +211,7 @@ public enum MediaTools {
     CGFloat(max(0, min(1, value)))
   }
 
-  private static func evenlySampled(_ values: [Double], count: Int) -> [Double] {
+  static func evenlySampled(_ values: [Double], count: Int) -> [Double] {
     guard count > 0, values.count > count else { return count > 0 ? values : [] }
     guard count > 1 else { return [values[values.count / 2]] }
     return (0..<count).map { index in

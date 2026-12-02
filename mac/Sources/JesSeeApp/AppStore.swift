@@ -1487,6 +1487,36 @@ final class AppStore: ObservableObject {
     }
   }
 
+  func reviewTranscript(_ story: StoryDocument, record: CaptureRecord, workspace: CaptureWorkspace) async throws -> [StoryStep] {
+    guard let filename = record.transcriptFilename else {
+      throw JesSeeError.invalidResponse("This recording has no saved transcript.")
+    }
+    let transcript = try await workspace.read(TranscriptDocument.self, filename: filename, for: record)
+    let context = try await processingService(for: record.processingProviderMode ?? configuration.aiProviderMode)
+    let frames = (record.imageTimes ?? [:]).map { CapturedFrame(seconds: $0.value, filename: $0.key) }
+      .sorted { $0.seconds < $1.seconds }
+    let result = try await context.service.refineStory(
+      story, transcript: transcript, frames: frames, captureDirectory: workspace.directoryURL(for: record),
+      round: 3, includeScreenshotPixels: false)
+    return result.steps
+  }
+
+  func reviseSection(_ step: StoryStep, record: CaptureRecord, workspace: CaptureWorkspace) async throws -> String {
+    guard let filename = record.transcriptFilename, let answer = step.clarificationAnswer,
+      !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { throw JesSeeError.invalidResponse("Enter an answer first.") }
+    let transcript = try await workspace.read(TranscriptDocument.self, filename: filename, for: record)
+    let context = try await processingService(for: record.processingProviderMode ?? configuration.aiProviderMode)
+    let draft = StoryDocument(title: record.title, summary: "", keyPoints: [], steps: [step])
+    let revised = try await context.service.refineStory(
+      draft, transcript: transcript, frames: [], captureDirectory: workspace.directoryURL(for: record),
+      round: 0, includeScreenshotPixels: false)
+    guard revised.steps.count == 1, let narrative = revised.steps.first?.narrative,
+      !narrative.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { throw JesSeeError.invalidResponse("JesSee could not revise this section. Your answer is saved in the editor.") }
+    return narrative
+  }
+
   private func processingService(for provider: AIProviderMode?) async throws
     -> ProcessingServiceContext
   {

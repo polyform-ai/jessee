@@ -38,7 +38,7 @@ public enum DocumentRenderer {
           return
             "<figure class=\"step-image\"><div class=\"image-frame\"><img src=\"\(escapeAttribute(image.filename))\" alt=\"Screenshot for \(escapeAttribute(step.title))\">\(annotations)</div></figure>"
         }.joined()
-      let narrative = step.narrativeHTML ?? "<p>\(escape(step.narrative))</p>"
+      let narrative = narrativeHTML(for: step)
       return """
         <section class="step">
           <p class="eyebrow">\(escape(sectionLabel)) \(index + 1)</p>
@@ -58,6 +58,12 @@ public enum DocumentRenderer {
       :root{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#17171b;background:#fff}body{max-width:900px;margin:0 auto;padding:64px 40px;line-height:1.55}h1{font-size:46px;line-height:1.05;letter-spacing:-.03em;margin:0 0 20px}h2{font-size:28px;line-height:1.15;margin:6px 0 10px}.summary{font-size:21px;color:#5b5b68}.summary p,.summary ul,.summary ol,.summary blockquote{margin:10px 0}.summary blockquote{border-left:4px solid #655cff;background:#f3f2ff;padding:12px 16px}.source{display:flex;gap:10px;align-items:baseline;margin:18px 0 0;font-size:14px;color:#696775}.source a{color:#4c43de;word-break:break-all}.points{padding:22px 28px;background:#f3f2ff;border-radius:18px;margin:32px 0}.points li{margin:8px 0}.step{border-top:1px solid #dedde8;padding:38px 0}.eyebrow{font-size:12px;font-weight:750;letter-spacing:.12em;color:#5a52ff;margin:0}.narrative{font-size:17px}.narrative p,.narrative ul,.narrative ol,.narrative blockquote{margin:10px 0}.narrative blockquote{border-left:4px solid #655cff;background:#f3f2ff;padding:12px 16px;border-radius:0 10px 10px 0}.step-image{margin:20px 0 0}.image-frame{position:relative;overflow:hidden;border-radius:14px;border:1px solid #dedde8}.step img{display:block;width:100%;height:auto}.annotation{position:absolute;box-sizing:border-box}.annotation.highlight{border:4px solid #ffae00;background:rgba(255,192,0,.18);border-radius:8px}.annotation.redaction{background:#111;border-radius:4px}.footer{border-top:1px solid #dedde8;padding-top:20px;color:#777;font-size:13px}
       </style></head><body><header><p class="eyebrow">\(escape(story.resolvedDocumentLabel.uppercased()))</p><h1>\(escape(story.title))</h1><div class="summary">\(summary)</div>\(source)</header><div class="points"><strong>Key points</strong><ul>\(keyPoints)</ul></div>\(steps)<p class="footer">Created with JesSee · Turn a recording into clear, shareable context.</p></body></html>
       """
+  }
+
+  fileprivate static func narrativeHTML(for step: StoryStep) -> String {
+    let body = step.narrativeHTML ?? "<p>\(escape(step.narrative))</p>"
+    guard let clarification = step.pendingClarification else { return body }
+    return body + "<blockquote><strong>Clarification</strong><br>\(escape(clarification))</blockquote>"
   }
 
   private static func escape(_ value: String) -> String {
@@ -266,8 +272,8 @@ private final class StoryPDFView: NSView {
   }
 
   private func richText(for step: StoryStep) -> NSAttributedString {
-    let body = step.narrativeHTML ?? "<p>\(Self.escapeHTML(step.narrative))</p>"
-    return richText(body: body, fallback: step.narrative, fontSize: 14)
+    let fallback = [step.narrative, step.pendingClarification].compactMap { $0 }.joined(separator: "\n")
+    return richText(body: DocumentRenderer.narrativeHTML(for: step), fallback: fallback, fontSize: 14)
   }
 
   private func richText(body: String, fallback: String, fontSize: CGFloat) -> NSAttributedString {

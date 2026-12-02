@@ -54,3 +54,18 @@ export function pointIsInsideBounds(
 function clamp(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
+
+// Clip partially visible annotations and translate them into the cropped image's coordinates.
+export function annotationsInsideCrop<T extends { x: number; y: number; width: number; height: number }>(
+  annotations: readonly T[], crop: { x: number; y: number; width: number; height: number }
+): T[] {
+  return annotations.flatMap(annotation => {
+    const left = Math.max(annotation.x, crop.x);
+    const top = Math.max(annotation.y, crop.y);
+    const right = Math.min(annotation.x + annotation.width, crop.x + crop.width);
+    const bottom = Math.min(annotation.y + annotation.height, crop.y + crop.height);
+    if (right <= left || bottom <= top) return [];
+    return [{ ...annotation, x: (left - crop.x) / crop.width, y: (top - crop.y) / crop.height,
+      width: (right - left) / crop.width, height: (bottom - top) / crop.height }];
+  });
+}

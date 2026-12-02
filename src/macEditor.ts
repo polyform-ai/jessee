@@ -2,6 +2,7 @@ import { Editor, Node as TiptapNode, mergeAttributes, type JSONContent } from "@
 import StarterKit from "@tiptap/starter-kit";
 import "./macEditor.css";
 import {
+  annotationsInsideCrop,
   containedContentBounds,
   normalizePointInBounds,
   pointIsInsideBounds,
@@ -34,7 +35,11 @@ interface Annotation {
   height: number;
 }
 
+type Crop = Pick<Annotation, "x" | "y" | "width" | "height">;
+
 interface StoryStep {
+  clarificationQuestion?: string;
+  clarificationAnswer?: string;
   id: string;
   startSeconds: number;
   endSeconds: number;
@@ -48,6 +53,7 @@ interface StoryStep {
 }
 
 interface Story {
+  reviewGaps?: Array<{id: number; start: number; end: number; text: string}>;
   title: string;
   sourceURL?: string;
   documentType?: string;
@@ -64,6 +70,7 @@ interface Frame {
 }
 
 interface EditorPayload {
+  transcriptSegments?: Array<{start: number; end: number; text: string}>;
   story: Story;
   frames: Frame[];
   fallbackImageFilename: string;
@@ -116,6 +123,11 @@ declare global {
     jesseeBeginTeardown?: () => boolean;
     webkit?: {
       messageHandlers?: {
+        reviewTools?: {
+          postMessage(message: {action: "audit"; story: Story}): Promise<StoryStep[]>;
+          postMessage(message: {action: "revise"; step: StoryStep}): Promise<string>;
+          postMessage(message: {action: "crop"; filename: string; crop: Crop}): Promise<{filename: string; crop: Crop}>;
+        };
         storyEditor?: { postMessage: (message: BridgeMessage) => void };
       };
     };
@@ -170,6 +182,8 @@ const StoryStepNode = TiptapNode.create({
       startSeconds: { default: 0 },
       endSeconds: { default: 0 },
       transcript: { default: "" },
+      clarificationQuestion: { default: null },
+      clarificationAnswer: { default: null },
       stepIndex: { default: 0 },
       stepLabel: { default: "Step 1" },
       stepMeta: { default: "" }
@@ -185,7 +199,8 @@ let activeImageIndex = 0;
 let candidates: Frame[] = [];
 let candidateIndex = 0;
 let showAllFrames = false;
-let drawingMode: AnnotationKind | undefined;
+let drawingMode: AnnotationKind | "crop" | undefined;
+let draftCrop: Crop | undefined;
 let draftAnnotations: Annotation[] = [];
 let dragStart: { x: number; y: number } | undefined;
 let editRevision = 0;
@@ -263,7 +278,7 @@ const StoryImage = TiptapNode.create({
         }
         const action = document.createElement("span");
         action.className = "story-image-action";
-        action.textContent = filename ? "Change image or add markup" : "Choose an image";
+        action.textContent = filename ? "Inspect, crop or mark up" : "Choose an image";
         stage.append(action);
         button.append(stage);
         if (filename) {
@@ -323,6 +338,8 @@ editor = new Editor({
 });
 publishedPDFStoryState ??= payload.publicPDFURL ? currentStoryState() : undefined;
 bindShellEvents();
+document.querySelector<HTMLButtonElement>("#auditTranscript")?.addEventListener("click", auditTranscript);
+renderQuestions();
 updateToolbar();
 if (payload.publicPDFURL) showPublicLink(payload.publicPDFURL);
 if (payload.publicImageURL) showPublicLink(payload.publicImageURL);
@@ -454,6 +471,10 @@ function renderShell(): void {
           <div class="public-link-row" id="publicLinkRow" hidden><span class="public-link-value" id="publicLink"></span><span id="publicLinkStatus"></span></div>
         </div>
       </header>
+      ${payload.story.reviewGaps?.length ? `<details class="review-panel"><summary>Passages to verify (${payload.story.reviewGaps.length})</summary><div class="transcript-scroll">${payload.story.reviewGaps.map(s => `<p><time>${formatSeconds(s.start)}</time> ${pointingText(s.text)}</p>`).join("")}</div></details>` : ""}
+      <section id="reviewQuestions" class="review-panel" hidden></section>
+      ${payload.transcriptSegments?.length ? `<section class="review-panel"><button class="button secondary" id="auditTranscript">Review story against transcript</button><div id="auditResults" aria-live="polite"></div></section><details class="review-panel"><summary>Full transcript</summary><div class="transcript-scroll">${payload.transcriptSegments.filter(segment => segment.text.trim()).map(segment =>
+        `<p><time>${formatSeconds(segment.start)}</time> ${pointingText(segment.text)}</p>`).join("")}</div></details>` : ""}
       ${efficiency}
       ${screenshotOptions}
       <nav class="editor-toolbar" aria-label="Text formatting">
@@ -817,6 +838,8 @@ function stepNode(step: StoryStep, index: number): JSONContent {
       startSeconds: step.startSeconds,
       endSeconds: step.endSeconds,
       transcript: step.transcript,
+      clarificationQuestion: step.clarificationQuestion,
+      clarificationAnswer: step.clarificationAnswer,
       stepIndex: index,
       stepLabel: `${sectionLabel} ${index + 1}`,
       stepMeta: formatRange(step.startSeconds, step.endSeconds)
@@ -854,6 +877,8 @@ function serializeStory(): Story {
       narrative: htmlText(narrativeHTML),
       narrativeHTML,
       transcript: String(node.attrs?.transcript || ""),
+      clarificationQuestion: node.attrs?.clarificationQuestion || undefined,
+      clarificationAnswer: node.attrs?.clarificationAnswer || undefined,
       ...imageFields(images)
     } satisfies StoryStep;
   });
@@ -861,7 +886,7 @@ function serializeStory(): Story {
   return {
     title: title || "Untitled story", sourceURL,
     documentType: payload.story.documentType, entryLabel: payload.story.entryLabel,
-    summary, summaryHTML, keyPoints, steps
+    summary, summaryHTML, keyPoints, steps, reviewGaps: payload.story.reviewGaps
   };
 }
 
@@ -888,23 +913,25 @@ function renderPicker(): void {
   const frame = candidates[candidateIndex];
   const card = mustFind<HTMLElement>("#pickerCard");
   card.innerHTML = `
-    <header><div><p class="kicker">${escapeHTML(sectionLabel)} ${activeStepIndex + 1} visual</p><h2>Choose it, then make the important part obvious</h2><p>${escapeHTML(step.title)}</p></div><button class="icon" id="closePicker" data-tooltip="Close image picker" aria-label="Close image picker" title="Close image picker">×</button></header>
+    <header><div><p class="kicker">${escapeHTML(sectionLabel)} ${activeStepIndex + 1} visual</p><h2>Inspect screenshot</h2><p>${escapeHTML(step.title)}</p></div><button class="icon" id="closePicker" data-tooltip="Close image picker" aria-label="Close image picker" title="Close image picker">×</button></header>
     <div class="picker-toolbar">
       <div class="segmented"><button id="bestFrames" class="${showAllFrames ? "" : "active"}">Around this section</button><button id="allFrames" class="${showAllFrames ? "active" : ""}">All images</button></div>
-      <div class="markup-tools"><button id="highlightMode" class="${drawingMode === "highlight" ? "active" : ""}">Highlight</button><button id="redactMode" class="${drawingMode === "redaction" ? "active" : ""}">Redact</button><button id="undoMarkup" ${draftAnnotations.length ? "" : "disabled"}>Undo</button><button id="clearMarkup" ${draftAnnotations.length ? "" : "disabled"}>Clear</button></div>
+      <div class="markup-tools"><button id="cropMode" class="${drawingMode === "crop" ? "active" : ""}">Crop</button><button id="highlightMode" class="${drawingMode === "highlight" ? "active" : ""}">Highlight</button><button id="redactMode" class="${drawingMode === "redaction" ? "active" : ""}">Redact</button><button id="undoMarkup" ${draftAnnotations.length || draftCrop ? "" : "disabled"}>Undo</button><button id="clearMarkup" ${draftAnnotations.length || draftCrop ? "" : "disabled"}>Clear</button></div>
       <span>${frame ? `${candidateIndex + 1} of ${candidates.length}` : "No images"}</span>
     </div>
-    ${frame ? `<div class="picker-stage-row"><button class="arrow" id="previousFrame" data-tooltip="Previous screenshot" aria-label="Previous screenshot" title="Previous screenshot" ${candidateIndex === 0 ? "disabled" : ""}>←</button><figure><div class="markup-stage ${drawingMode ? "drawing" : ""}" id="markupStage"><img src="${escapeAttribute(frame.filename)}" alt="Screenshot ${candidateIndex + 1}" />${draftAnnotations.map((annotation) => markupAnnotationElement(annotation).outerHTML).join("")}</div><figcaption><strong>${escapeHTML(frame.filename.split("/").at(-1) || frame.filename)}</strong><span>${formatSeconds(frame.seconds)} · ${frame.seconds < step.startSeconds ? "Before section" : frame.seconds > step.endSeconds ? "After section" : "Within section"}</span></figcaption></figure><button class="arrow" id="nextFrame" data-tooltip="Next screenshot" aria-label="Next screenshot" title="Next screenshot" ${candidateIndex === candidates.length - 1 ? "disabled" : ""}>→</button></div>` : `<div class="empty-picker">No screenshots are available for this recording.</div>`}
-    <div class="picker-actions"><button class="button secondary" id="textOnly">${sectionImages(step)[activeImageIndex] ? "Remove this photo" : sectionImages(step).length ? "Cancel" : "Keep text only"}</button><span>${drawingMode ? "Drag on the screenshot to add markup." : `Section ${formatRange(step.startSeconds, step.endSeconds)} · Browse before and after with the arrows.`}</span><button class="button secondary" id="useAndAddFrame" ${frame ? "" : "disabled"}>Use & add another</button><button class="button primary" id="useFrame" ${frame ? "" : "disabled"}>Use this image</button></div>
+    ${frame ? `<div class="picker-stage-row"><button class="arrow" id="previousFrame" data-tooltip="Previous screenshot" aria-label="Previous screenshot" title="Previous screenshot" ${candidateIndex === 0 ? "disabled" : ""}>←</button><figure><div class="markup-stage ${drawingMode ? "drawing" : ""}" id="markupStage"><img src="${escapeAttribute(frame.filename)}" alt="Screenshot ${candidateIndex + 1}" />${draftCrop ? cropOverlay(draftCrop) : ""}${draftAnnotations.map((annotation) => markupAnnotationElement(annotation).outerHTML).join("")}</div><figcaption><strong>${escapeHTML(frame.filename.split("/").at(-1) || frame.filename)}</strong><span>${formatSeconds(frame.seconds)} · ${frame.seconds < step.startSeconds ? "Before section" : frame.seconds > step.endSeconds ? "After section" : "Within section"}</span></figcaption></figure><button class="arrow" id="nextFrame" data-tooltip="Next screenshot" aria-label="Next screenshot" title="Next screenshot" ${candidateIndex === candidates.length - 1 ? "disabled" : ""}>→</button></div>` : `<div class="empty-picker">No screenshots are available for this recording.</div>`}
+    <div class="picker-actions"><button class="button secondary" id="textOnly">${sectionImages(step)[activeImageIndex] ? "Remove this photo" : sectionImages(step).length ? "Cancel" : "Keep text only"}</button><span>${drawingMode === "crop" ? "Drag to select the area to keep." : drawingMode ? "Drag on the screenshot to add markup." : `Section ${formatRange(step.startSeconds, step.endSeconds)} · Browse before and after with the arrows.`}</span><button class="button secondary" id="useAndAddFrame" ${frame ? "" : "disabled"}>Use & add another</button><button class="button primary" id="useFrame" ${frame ? "" : "disabled"}>Use this image</button></div>
+    <p class="frame-narration" role="status" id="frameNarration">${frame ? nearbyNarration(frame.seconds) : ""}</p>
     <div class="filmstrip">${candidates.map((item, index) => `<button data-frame-index="${index}" class="${index === candidateIndex ? "active" : ""}" aria-label="Choose screenshot at ${formatSeconds(item.seconds)}" title="${formatSeconds(item.seconds)}"><img src="${escapeAttribute(item.filename)}" alt="" /><span>${formatSeconds(item.seconds)}</span></button>`).join("")}</div>`;
 
   mustFind<HTMLButtonElement>("#closePicker").onclick = closePicker;
   mustFind<HTMLButtonElement>("#bestFrames").onclick = () => changeFrameCollection(false);
   mustFind<HTMLButtonElement>("#allFrames").onclick = () => changeFrameCollection(true);
+  mustFind<HTMLButtonElement>("#cropMode").onclick = () => toggleDrawing("crop");
   mustFind<HTMLButtonElement>("#highlightMode").onclick = () => toggleDrawing("highlight");
   mustFind<HTMLButtonElement>("#redactMode").onclick = () => toggleDrawing("redaction");
-  mustFind<HTMLButtonElement>("#undoMarkup").onclick = () => { draftAnnotations.pop(); renderPicker(); };
-  mustFind<HTMLButtonElement>("#clearMarkup").onclick = () => { draftAnnotations = []; renderPicker(); };
+  mustFind<HTMLButtonElement>("#undoMarkup").onclick = () => { if (draftCrop) draftCrop = undefined; else draftAnnotations.pop(); renderPicker(); };
+  mustFind<HTMLButtonElement>("#clearMarkup").onclick = () => { draftCrop = undefined; draftAnnotations = []; renderPicker(); };
   const previousFrame = document.querySelector<HTMLButtonElement>("#previousFrame");
   const nextFrame = document.querySelector<HTMLButtonElement>("#nextFrame");
   if (previousFrame) previousFrame.onclick = () => moveFrame(-1);
@@ -919,6 +946,17 @@ function renderPicker(): void {
   const image = stage?.querySelector<HTMLImageElement>("img");
   stage?.addEventListener("pointerdown", startMarkup);
   stage?.addEventListener("pointerup", finishMarkup);
+  stage?.addEventListener("pointercancel", () => { dragStart = undefined; });
+  stage?.addEventListener("pointermove", event => {
+    if (!dragStart || drawingMode !== "crop" || !image) return;
+    const bounds = displayedImageBounds(image);
+    const end = bounds && normalizePointInBounds(event.clientX, event.clientY, bounds);
+    if (!end) return;
+    stage.querySelector(".crop-box")?.remove();
+    stage.insertAdjacentHTML("beforeend", cropOverlay({ x: Math.min(dragStart.x, end.x),
+      y: Math.min(dragStart.y, end.y), width: Math.abs(end.x - dragStart.x), height: Math.abs(end.y - dragStart.y) }));
+    layoutMarkupAnnotations(stage, image);
+  });
   if (stage && image) {
     const layout = () => layoutMarkupAnnotations(stage, image);
     image.addEventListener("load", layout, { once: true });
@@ -926,6 +964,157 @@ function renderPicker(): void {
     markupResizeObserver.observe(stage);
     markupResizeObserver.observe(image);
     requestAnimationFrame(layout);
+  }
+}
+
+function cropOverlay(rect: Crop): string {
+  return `<span class="annotation crop-box" data-x="${rect.x}" data-y="${rect.y}" data-width="${rect.width}" data-height="${rect.height}"></span>`;
+}
+
+function pointingText(text: string): string {
+  return escapeHTML(text).replace(/\b(right here|over here|this|here|these|that|there)\b/gi, "<mark>$1</mark>");
+}
+
+function nearbyNarration(seconds: number): string {
+  return (payload.transcriptSegments ?? []).filter(s => s.start <= seconds + 2 && s.end >= seconds - 2)
+    .map(s => pointingText(s.text.trim())).join(" ");
+}
+
+async function auditTranscript(): Promise<void> {
+  const button = mustFind<HTMLButtonElement>("#auditTranscript");
+  const results = mustFind<HTMLElement>("#auditResults");
+  const original = serializeStory();
+  const bridge = window.webkit?.messageHandlers?.reviewTools;
+  button.disabled = true;
+  results.textContent = "Checking the saved transcript against this draft…";
+  try {
+    if (!bridge) throw new Error("Open JesSee to review this story.");
+    const suggestions = await bridge.postMessage({ action: "audit", story: original });
+    results.textContent = suggestions.length ? "" : "The review found no missing feedback.";
+    for (const suggestion of suggestions) {
+      const previous = original.steps.find(step => step.id === suggestion.id);
+      const row = document.createElement("article");
+      const title = document.createElement("h3");
+      title.textContent = `${formatSeconds(suggestion.startSeconds)} · ${suggestion.title}`;
+      const proposed = document.createElement("p");
+      proposed.textContent = suggestion.narrative;
+      const question = document.createElement("p");
+      question.textContent = suggestion.clarificationQuestion ?? "";
+      const use = document.createElement("button");
+      use.className = "button secondary";
+      use.textContent = previous ? "Update this section" : "Add missing section";
+      use.onclick = () => {
+        const steps = serializeStory().steps;
+        const index = steps.findIndex(step => step.id === suggestion.id);
+        if (previous && (index < 0 || JSON.stringify(previous) !== JSON.stringify(steps[index]))) {
+          use.disabled = true;
+          use.textContent = "Section changed. Run the review again.";
+          return;
+        }
+        if (previous) {
+          const clarificationQuestion = suggestion.clarificationQuestion ?? previous.clarificationQuestion;
+          const updated = { ...previous, title: suggestion.title, narrative: suggestion.narrative,
+            narrativeHTML: previous.narrative === suggestion.narrative ? previous.narrativeHTML : undefined,
+            clarificationQuestion,
+            clarificationAnswer: clarificationQuestion === previous.clarificationQuestion ? previous.clarificationAnswer : undefined };
+          replaceStep(updated, index);
+        } else {
+          editor.commands.insertContentAt(editor.state.doc.content.size, stepNode(suggestion, steps.length));
+        }
+        use.disabled = true;
+        use.textContent = "Applied";
+        renderQuestions();
+      };
+      row.append(title, proposed, question, use);
+      results.append(row);
+    }
+  } catch (error) {
+    results.textContent = String(error);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function replaceStep(step: StoryStep, index: number): void {
+  editor.state.doc.forEach((node, pos) => {
+    if (node.type.name !== "storyStep" || node.attrs.id !== step.id) return;
+    const replacement = editor.schema.nodeFromJSON(stepNode(step, index));
+    editor.view.dispatch(editor.state.tr.replaceWith(pos, pos + node.nodeSize, replacement));
+  });
+}
+
+function renderQuestions(): void {
+  const panel = mustFind<HTMLElement>("#reviewQuestions");
+  const steps = serializeStory().steps.filter(step => step.clarificationQuestion);
+  panel.hidden = !steps.length;
+  panel.replaceChildren();
+  if (!steps.length) return;
+  const heading = document.createElement("h2");
+  heading.textContent = "Questions about this recording";
+  panel.append(heading);
+  for (const step of steps) {
+    const row = document.createElement("div");
+    const label = document.createElement("label");
+    label.textContent = `${formatSeconds(step.startSeconds)} · ${step.title} · ${step.clarificationQuestion}`;
+    const answer = document.createElement("textarea");
+    answer.value = step.clarificationAnswer ?? "";
+    label.append(answer);
+    const preview = document.createElement("p");
+    preview.setAttribute("role", "status");
+    const revise = document.createElement("button");
+    revise.className = "button secondary";
+    revise.textContent = "Preview revised section";
+    revise.disabled = !answer.value.trim();
+    const apply = document.createElement("button");
+    apply.className = "button primary";
+    apply.textContent = "Use revision";
+    apply.hidden = true;
+    function updateStep(change: (pos: number, node: typeof editor.state.doc) => void): void {
+      editor.state.doc.forEach((node, pos) => {
+        if (node.type.name === "storyStep" && node.attrs.id === step.id) change(pos, node);
+      });
+    }
+    answer.oninput = () => {
+      apply.hidden = true;
+      preview.textContent = "";
+      revise.disabled = !answer.value.trim();
+      updateStep((pos, node) => editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined,
+        { ...node.attrs, clarificationAnswer: answer.value })));
+    };
+    revise.onclick = async () => {
+      const current = serializeStory().steps.find(s => s.id === step.id);
+      if (!current) return;
+      revise.disabled = true;
+      answer.readOnly = true;
+      apply.hidden = true;
+      preview.textContent = "Reviewing your answer with the transcript…";
+      try {
+        const bridge = window.webkit?.messageHandlers?.reviewTools;
+        if (!bridge) throw new Error("Open JesSee to revise this section.");
+        const revision = await bridge.postMessage({action: "revise", step: current});
+        preview.textContent = revision;
+        apply.hidden = false;
+        apply.onclick = () => {
+          const latest = serializeStory().steps.find(s => s.id === step.id);
+          if (!latest || latest.narrativeHTML !== current.narrativeHTML || latest.clarificationAnswer !== current.clarificationAnswer) {
+            preview.textContent = "The section changed. Preview the revision again.";
+            apply.hidden = true;
+            return;
+          }
+          const index = serializeStory().steps.findIndex(s => s.id === step.id);
+          replaceStep({ ...latest, narrative: revision, narrativeHTML: undefined,
+            clarificationQuestion: undefined, clarificationAnswer: undefined }, index);
+          renderQuestions();
+        };
+      } catch (error) {
+        preview.textContent = String(error);
+      } finally {
+        answer.readOnly = false;
+        revise.disabled = !answer.value.trim();
+      }
+    };
+    row.append(label, revise, preview, apply);
+    panel.append(row);
   }
 }
 
@@ -944,7 +1133,7 @@ function rankedFrames(step: StoryStep): Frame[] {
   return framesAroundSection(payload.frames, step.startSeconds, step.endSeconds, sectionImages(step).map((image) => image.filename));
 }
 
-function toggleDrawing(mode: AnnotationKind): void {
+function toggleDrawing(mode: AnnotationKind | "crop"): void {
   drawingMode = drawingMode === mode ? undefined : mode;
   renderPicker();
 }
@@ -971,13 +1160,15 @@ function finishMarkup(event: PointerEvent): void {
     dragStart = undefined;
     return;
   }
-  const annotation: Annotation = {
-    id: crypto.randomUUID(), kind: drawingMode,
+  const rectangle: Crop = {
     x: Math.min(dragStart.x, end.x), y: Math.min(dragStart.y, end.y),
     width: Math.abs(end.x - dragStart.x), height: Math.abs(end.y - dragStart.y)
   };
   dragStart = undefined;
-  if (annotation.width > 0.012 && annotation.height > 0.012) draftAnnotations.push(annotation);
+  if (rectangle.width > 0.012 && rectangle.height > 0.012) {
+    if (drawingMode === "crop") draftCrop = rectangle;
+    else draftAnnotations.push({ ...rectangle, id: crypto.randomUUID(), kind: drawingMode });
+  }
   renderPicker();
 }
 
@@ -988,6 +1179,8 @@ function moveFrame(offset: number): void {
 }
 
 function syncDraftAnnotations(): void {
+  draftCrop = undefined;
+  dragStart = undefined;
   if (activeStepIndex === undefined) return;
   const step = serializeStory().steps[activeStepIndex];
   const selected = sectionImages(step)[activeImageIndex];
@@ -1027,10 +1220,29 @@ function changeSectionImage(stepIndex: number, imageIndex: number, offset: numbe
   replaceSectionImages(stepIndex, images);
 }
 
-function applyImage(frame: Frame | undefined, annotations: Annotation[], addAnother = false): void {
+async function applyImage(frame: Frame | undefined, annotations: Annotation[], addAnother = false): Promise<void> {
   if (activeStepIndex === undefined) return;
   const stepIndex = activeStepIndex;
   const images = sectionImages(serializeStory().steps[stepIndex]);
+  if (frame && draftCrop) {
+    const dialog = mustFind<HTMLDialogElement>("#imagePicker");
+    const card = mustFind<HTMLElement>("#pickerCard");
+    card.inert = true;
+    try {
+      const bridge = window.webkit?.messageHandlers?.reviewTools;
+      if (!bridge) throw new Error("Open JesSee to save this crop.");
+      const result = await bridge.postMessage({ action: "crop", filename: frame.filename, crop: draftCrop });
+      if (!dialog.open || activeStepIndex !== stepIndex) return;
+      annotations = annotationsInsideCrop(annotations, result.crop);
+      frame = {filename: result.filename, seconds: frame.seconds};
+      payload.frames.push(frame);
+    } catch (error) {
+      mustFind<HTMLElement>("#frameNarration").textContent = String(error);
+      return;
+    } finally {
+      card.inert = false;
+    }
+  }
   if (frame) images.splice(activeImageIndex, 1, { filename: frame.filename, annotations: [...annotations] });
   else images.splice(activeImageIndex, 1);
   replaceSectionImages(stepIndex, images);
