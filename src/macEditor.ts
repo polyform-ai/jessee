@@ -1012,9 +1012,11 @@ async function auditTranscript(): Promise<void> {
           return;
         }
         if (previous) {
+          const clarificationQuestion = suggestion.clarificationQuestion ?? previous.clarificationQuestion;
           const updated = { ...previous, title: suggestion.title, narrative: suggestion.narrative,
             narrativeHTML: previous.narrative === suggestion.narrative ? previous.narrativeHTML : undefined,
-            clarificationQuestion: suggestion.clarificationQuestion ?? previous.clarificationQuestion };
+            clarificationQuestion,
+            clarificationAnswer: clarificationQuestion === previous.clarificationQuestion ? previous.clarificationAnswer : undefined };
           replaceStep(updated, index);
         } else {
           editor.commands.insertContentAt(editor.state.doc.content.size, stepNode(suggestion, steps.length));
@@ -1101,7 +1103,7 @@ function renderQuestions(): void {
           }
           const index = serializeStory().steps.findIndex(s => s.id === step.id);
           replaceStep({ ...latest, narrative: revision, narrativeHTML: undefined,
-            clarificationQuestion: undefined }, index);
+            clarificationQuestion: undefined, clarificationAnswer: undefined }, index);
           renderQuestions();
         };
       } catch (error) {
