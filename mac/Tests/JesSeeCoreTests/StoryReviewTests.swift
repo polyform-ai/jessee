@@ -9,7 +9,8 @@ import Testing
   step.evidenceTimes = [505, 36]
   let times = StoryRefinement.evidenceTimes(for: [step],
     transcript: TranscriptDocument(text: "this whole thing", words: [.init(word: "this", start: 505.1, end: 505.4)]),
-    markTimes: [35.44, 506.67], duration: 766)
+    markTimes: [35.44, 490, 506.67], duration: 766)
+  #expect(times.contains { abs($0 - 490.08) < 0.001 })
   #expect(times.contains { abs($0 - 506.75) < 0.001 })
   #expect(times.contains { abs($0 - 35.52) < 0.001 })
   #expect(times.contains { abs($0 - 508.75) < 0.001 })
@@ -37,6 +38,7 @@ import Testing
   #expect(story.reviewGaps?.map(\.text) == ["add New graph"])
   var answered = story
   answered.steps[0].clarificationAnswer = "Green"
+  #expect(answered.pdfPublicationState.entries.first?.pendingClarification == "Which color?\nGreen")
   let saved = try JSONEncoder().encode(answered)
   #expect(try JSONDecoder().decode(StoryDocument.self, from: saved) == answered)
   let message = try StoryRefinement.userMessage(story: answered,

@@ -129,7 +129,9 @@ public struct CaptureProcessor: Sendable {
         let checked = try await service.refineStory(
           audited, transcript: transcript, frames: frames, captureDirectory: directory,
           round: 2, includeScreenshotPixels: false)
-        if !checked.steps.isEmpty, (checked.reviewGaps?.count ?? 0) <= (audited.reviewGaps?.count ?? 0) {
+        let previousGaps = Set((audited.reviewGaps ?? []).map(\.id))
+        let remainingGaps = Set((checked.reviewGaps ?? []).map(\.id))
+        if !checked.steps.isEmpty, remainingGaps.isStrictSubset(of: previousGaps) {
           audited = checked
         }
       }

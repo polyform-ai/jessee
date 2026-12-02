@@ -117,6 +117,13 @@ public struct StoryStep: Codable, Sendable, Equatable, Identifiable {
   public var clarificationAnswer: String?
   public var evidenceTimes: [Double]?
 
+  public var pendingClarification: String? {
+    guard let question = clarificationQuestion, !question.isEmpty,
+      let answer = clarificationAnswer?.trimmingCharacters(in: .whitespacesAndNewlines),
+      !answer.isEmpty else { return nil }
+    return question + "\n" + answer
+  }
+
   public var images: [StoryImage] {
     (imageFilename.map { [StoryImage(filename: $0, annotations: imageAnnotations)] } ?? [])
       + additionalImages
@@ -332,6 +339,7 @@ public struct StoryPDFPublicationState: Codable, Sendable, Equatable {
     public var narrativeHTML: String?
     public var imageFilename: String?
     public var imageAnnotations: [StoryAnnotation]
+    public var pendingClarification: String?
     public var additionalImages: [StoryImage]?
   }
 
@@ -379,6 +387,7 @@ extension StoryDocument {
           narrativeHTML: $0.narrativeHTML,
           imageFilename: $0.imageFilename,
           imageAnnotations: $0.imageAnnotations,
+          pendingClarification: $0.pendingClarification,
           additionalImages: $0.additionalImages.isEmpty ? nil : $0.additionalImages)
       })
   }

@@ -134,6 +134,10 @@ enum StoryRefinement {
     let cues = pointingWords(in: transcript)
     var times: [Double] = []
     for step in steps {
+      let sectionMarks = markTimes.filter { $0 >= step.startSeconds && $0 <= step.endSeconds }.sorted()
+      for mark in MediaTools.evenlySampled(sectionMarks, count: 4) {
+        appendUnique(max(0, min(duration - 0.05, mark + 0.08)), to: &times)
+      }
       let proposed = step.evidenceTimes ?? []
       let anchors = proposed.isEmpty ? [step.endSeconds] : proposed
       for anchor in anchors {
