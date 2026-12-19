@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 @preconcurrency import ScreenCaptureKit
 import Testing
@@ -21,6 +22,32 @@ private final class PickerHarness {
 
 @Suite(.serialized) @MainActor
 struct RecordingCoordinatorTests {
+  @Test func sleepDuringSelectionReleasesPickerAndAllowsAnotherShortcut() throws {
+    let picker = PickerHarness()
+    let recorder = picker.makeRecorder()
+    recorder.chooseWhatToRecord()
+    let first = try #require(recorder.recordingAttemptID)
+    recorder.prepareForSleep()
+    #expect(recorder.state == .idle)
+    #expect(picker.dismissals == 1)
+    recorder.chooseWhatToRecord()
+    #expect(recorder.recordingAttemptID != first)
+    #expect(picker.observers.count == 2)
+    recorder.cancelRecordingSetup()
+  }
+
+  @Test func finderServiceReadsOneFileOnly() {
+    let pasteboard = NSPasteboard.withUniqueName()
+    defer { pasteboard.releaseGlobally() }
+    let one = URL(fileURLWithPath: "/tmp/First file.pdf")
+    let two = URL(fileURLWithPath: "/tmp/Second file.mov")
+    #expect(pasteboard.writeObjects([one as NSURL]))
+    #expect(JesSeeDelegate.selectedFile(on: pasteboard) == one)
+    pasteboard.clearContents()
+    #expect(pasteboard.writeObjects([one as NSURL, two as NSURL]))
+    #expect(JesSeeDelegate.selectedFile(on: pasteboard) == nil)
+  }
+
   @Test func cancelAndRetryReopenSelectionWithANewAttempt() throws {
     let picker = PickerHarness()
     let recorder = picker.makeRecorder()

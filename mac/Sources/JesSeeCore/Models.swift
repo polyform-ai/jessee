@@ -4,12 +4,16 @@ public enum CaptureSource: String, Codable, Sendable, CaseIterable {
   case recording
   case importedVideo = "imported_video"
   case screenshot
+  case uploadedFile = "uploaded_file"
+
+  public var isVideo: Bool { self == .recording || self == .importedVideo }
 
   public var label: String {
     switch self {
     case .recording: "Recorded"
     case .importedVideo: "Imported"
     case .screenshot: "Screenshot"
+    case .uploadedFile: "Uploaded file"
     }
   }
 }
@@ -111,6 +115,7 @@ public struct StoryStep: Codable, Sendable, Equatable, Identifiable {
   public var narrativeHTML: String?
   public var transcript: String
   public var imageFilename: String?
+  public var imageSourceURL: String?
   public var imageAnnotations: [StoryAnnotation]
   public var additionalImages: [StoryImage]
   public var clarificationQuestion: String?
@@ -125,7 +130,7 @@ public struct StoryStep: Codable, Sendable, Equatable, Identifiable {
   }
 
   public var images: [StoryImage] {
-    (imageFilename.map { [StoryImage(filename: $0, annotations: imageAnnotations)] } ?? [])
+    (imageFilename.map { [StoryImage(filename: $0, annotations: imageAnnotations, sourceURL: imageSourceURL)] } ?? [])
       + additionalImages
   }
 
@@ -161,7 +166,7 @@ public struct StoryStep: Codable, Sendable, Equatable, Identifiable {
     case narrative
     case narrativeHTML
     case transcript
-    case imageFilename
+    case imageFilename, imageSourceURL
     case imageAnnotations
     case additionalImages, clarificationQuestion, clarificationAnswer, evidenceTimes
   }
@@ -183,6 +188,7 @@ public struct StoryStep: Codable, Sendable, Equatable, Identifiable {
       additionalImages: try container.decodeIfPresent([StoryImage].self, forKey: .additionalImages)
         ?? []
     )
+    imageSourceURL = try container.decodeIfPresent(String.self, forKey: .imageSourceURL)
     clarificationQuestion = try container.decodeIfPresent(String.self, forKey: .clarificationQuestion)
     clarificationAnswer = try container.decodeIfPresent(String.self, forKey: .clarificationAnswer)
     evidenceTimes = try container.decodeIfPresent([Double].self, forKey: .evidenceTimes)
@@ -190,10 +196,12 @@ public struct StoryStep: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct StoryImage: Codable, Sendable, Equatable {
+  public var sourceURL: String?
   public var filename: String
   public var annotations: [StoryAnnotation]
 
-  public init(filename: String, annotations: [StoryAnnotation] = []) {
+  public init(filename: String, annotations: [StoryAnnotation] = [], sourceURL: String? = nil) {
+    self.sourceURL = sourceURL
     self.filename = filename
     self.annotations = annotations
   }
@@ -338,6 +346,7 @@ public struct StoryPDFPublicationState: Codable, Sendable, Equatable {
     public var narrative: String
     public var narrativeHTML: String?
     public var imageFilename: String?
+    public var imageSourceURL: String?
     public var imageAnnotations: [StoryAnnotation]
     public var pendingClarification: String?
     public var additionalImages: [StoryImage]?
@@ -386,6 +395,7 @@ extension StoryDocument {
           narrative: $0.narrative,
           narrativeHTML: $0.narrativeHTML,
           imageFilename: $0.imageFilename,
+          imageSourceURL: $0.imageSourceURL,
           imageAnnotations: $0.imageAnnotations,
           pendingClarification: $0.pendingClarification,
           additionalImages: $0.additionalImages.isEmpty ? nil : $0.additionalImages)
@@ -408,6 +418,7 @@ public struct CaptureRecord: Codable, Sendable, Equatable, Identifiable {
   public var sourceURL: String?
   public var stage: CaptureStage
   public var duration: Double?
+  public var singleUseURL: String?
   public var mediaFilename: String
   public var transcriptFilename: String?
   public var storyFilename: String?
@@ -423,6 +434,7 @@ public struct CaptureRecord: Codable, Sendable, Equatable, Identifiable {
   public var publicPDFCleanupUploadIDs: [String]?
   public var imageFilenames: [String]
   public var imageTimes: [String: Double]?
+  public var pageChanges: [PageChange]?
   public var recordingMarkups: [RecordingMarkupStroke]?
   public var recordingGeometry: [RecordingFrameGeometry]?
   public var automaticProcessingAttempts: Int?
@@ -544,7 +556,8 @@ public enum CaptureProcessingRetryPolicy {
   }
 
   public static func shouldStartProcessing(_ record: CaptureRecord) -> Bool {
-    record.stage == .saved || record.stage.isProcessing
+    guard record.source.isVideo else { return false }
+    return record.stage == .saved || record.stage.isProcessing
       || (record.stage == .failed && record.automaticProcessingAttempts == nil)
       || shouldResumeLegacyExhausted(record)
   }

@@ -17,6 +17,7 @@ interface PDFStoryEntry {
   clarificationAnswer?: string;
   pendingClarification?: string;
   imageFilename?: string;
+  imageSourceURL?: string;
   imageAnnotations: PDFAnnotation[];
   additionalImages?: SectionImage<PDFAnnotation>[];
 }
@@ -59,6 +60,7 @@ export function pdfPublicationState(story: PDFStory): PDFPublicationState {
       pendingClarification: step.clarificationQuestion && step.clarificationAnswer?.trim()
         ? step.clarificationQuestion + "\n" + step.clarificationAnswer.trim() : undefined,
       imageFilename: step.imageFilename,
+      imageSourceURL: step.imageSourceURL,
       additionalImages: step.additionalImages?.length ? step.additionalImages : undefined,
       imageAnnotations: step.imageAnnotations.map((annotation) => ({
         id: annotation.id,
@@ -87,8 +89,10 @@ export function serializedPDFPublicationState(state: PDFPublicationState): strin
       narrativeHTML: entry.narrativeHTML,
       pendingClarification: entry.pendingClarification,
       imageFilename: entry.imageFilename,
+      imageSourceURL: entry.imageSourceURL,
       additionalImages: entry.additionalImages?.length ? entry.additionalImages.map((image) => ({
         filename: image.filename,
+        sourceURL: image.sourceURL,
         annotations: image.annotations.map((annotation) => ({
           id: annotation.id, kind: annotation.kind, x: annotation.x, y: annotation.y,
           width: annotation.width, height: annotation.height

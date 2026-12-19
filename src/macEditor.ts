@@ -48,6 +48,7 @@ interface StoryStep {
   narrativeHTML?: string;
   transcript: string;
   imageFilename?: string;
+  imageSourceURL?: string;
   imageAnnotations: Annotation[];
   additionalImages?: SectionImage<Annotation>[];
 }
@@ -65,6 +66,7 @@ interface Story {
 }
 
 interface Frame {
+  sourceURL?: string;
   filename: string;
   seconds: number;
 }
@@ -231,6 +233,7 @@ const StoryImage = TiptapNode.create({
       stepIndex: { default: 0 },
       imageIndex: { default: 0 },
       filename: { default: "" },
+      sourceURL: { default: "" },
       annotations: { default: "[]" }
     };
   },
@@ -254,6 +257,18 @@ const StoryImage = TiptapNode.create({
         const annotations = parseAnnotations(currentNode.attrs.annotations);
         button.replaceChildren();
         group.replaceChildren(button);
+        group.classList.toggle("placeholder", !filename);
+        const url = pageAddress(currentNode.attrs.sourceURL);
+        const link = document.createElement("a");
+        if (filename && url) {
+          link.href = url;
+          link.title = url;
+          link.className = "page-link";
+          link.textContent = "↗  " + url.replace(/^https?:\/\//, "");
+          link.setAttribute("aria-label", "Open " + url);
+          group.append(link);
+        }
+        button.disabled = document.body.classList.contains("reading") && !url;
         button.setAttribute("aria-label", filename ? "Change or mark up this screenshot" : "Choose a screenshot");
 
         const stage = document.createElement("span");
@@ -278,7 +293,7 @@ const StoryImage = TiptapNode.create({
         }
         const action = document.createElement("span");
         action.className = "story-image-action";
-        action.textContent = filename ? "Inspect, crop or mark up" : "Choose an image";
+        action.textContent = filename ? "Edit image" : "Choose an image";
         stage.append(action);
         button.append(stage);
         if (filename) {
@@ -297,7 +312,13 @@ const StoryImage = TiptapNode.create({
       };
 
       let imageResizeObserver: ResizeObserver | undefined;
-      const open = () => openImagePicker(Number(currentNode.attrs.stepIndex), Number(currentNode.attrs.imageIndex));
+      const open = () => {
+        if (!editor.isEditable) {
+          group.querySelector<HTMLAnchorElement>(".page-link")?.click();
+          return;
+        }
+        openImagePicker(Number(currentNode.attrs.stepIndex), Number(currentNode.attrs.imageIndex));
+      };
       button.addEventListener("click", open);
       render();
       return {
@@ -341,8 +362,8 @@ bindShellEvents();
 document.querySelector<HTMLButtonElement>("#auditTranscript")?.addEventListener("click", auditTranscript);
 renderQuestions();
 updateToolbar();
-if (payload.publicPDFURL) showPublicLink(payload.publicPDFURL);
-if (payload.publicImageURL) showPublicLink(payload.publicImageURL);
+if (!payload.canPublishImage && payload.publicPDFURL) showPublicLink(payload.publicPDFURL);
+if (payload.canPublishImage) updateScreenshotURLAction();
 
 window.jesseeDidSave = (success, message, publicURL) => {
   const savedRevision = pendingSaveRevision;
@@ -436,7 +457,7 @@ function completeTeardownIfSaved(): void {
 }
 
 function renderShell(): void {
-  const standardActions = payload.canPublishImage ? "" : `<button class="button primary" id="openPDF">Open PDF</button><button class="button secondary" id="getLink" data-tooltip="${publicPDFActionHelp()}" title="${publicPDFActionHelp()}">Get Link</button>`;
+  const standardActions = payload.canPublishImage ? "" : `<button class="button primary" id="openPDF">Open PDF</button><button class="button secondary" id="getLink" data-tooltip="${publicPDFActionHelp()}" title="${publicPDFActionHelp()}">${publicPDFActionLabel()}</button>`;
   const efficiency = payload.efficiency ? `
       <section class="efficiency-banner" aria-label="Estimated context savings">
         ${metric("Video", formatMinutes(payload.efficiency.videoMinutes), "The duration of the original screen recording.")}
@@ -445,49 +466,69 @@ function renderShell(): void {
         ${metric("Saved", `${payload.efficiency.percentSaved}%`, `${formatCompact(payload.efficiency.tokensSaved)} fewer estimated input tokens than the screen-context estimate.`)}
         ${metric("Cost saved", formatCurrency(payload.efficiency.estimatedCostSaved), "Estimated GPT-6 Sol input-cost difference: $2 per million tokens through 272K tokens, then $4 per million. Output, reasoning, and cache costs are excluded.")}
       </section>` : "";
-  const screenshotOptions = payload.canPublishImage ? `
-      <section class="share-options" aria-labelledby="shareOptionsTitle">
-        <div class="share-options-heading"><p class="kicker">Ready to share</p><h2 id="shareOptionsTitle">Choose the format you need</h2><p id="screenshotShareGuidance">${payload.publicImageURL && payload.publicImageIsCurrent ? "Your screenshot URL was copied automatically after capture. Copy it again here, or use the PDF version." : payload.publicImageURL ? "Your screenshot changed. Update its URL before sharing, or use the PDF version." : "Create and copy a screenshot URL here, or use the PDF version."}</p></div>
-        <div class="share-option-grid">
-          <article class="share-option featured">
-            <div class="share-option-icon" aria-hidden="true">↗</div>
-            <div class="share-option-copy"><p class="share-option-label">Option 1</p><h3>Screenshot URL</h3><p>Share the screenshot as a public link.</p><p class="share-option-value" id="screenshotPublicURL">${payload.publicImageURL && payload.publicImageIsCurrent ? escapeHTML(payload.publicImageURL) : payload.publicImageURL ? "Update the URL to match this screenshot." : "Create a public URL when you are ready."}</p></div>
-            <button class="button primary" id="screenshotURLAction">${payload.publicImageURL && payload.publicImageIsCurrent ? "Copy URL" : payload.publicImageURL ? "Update & copy URL" : "Create & copy URL"}</button>
-          </article>
-          <article class="share-option">
-            <div class="share-option-icon pdf-mark" aria-hidden="true">PDF</div>
-            <div class="share-option-copy"><p class="share-option-label">Option 2</p><h3>PDF version</h3><p>Open the finished page or copy the PDF file.</p></div>
-            <div class="share-option-actions"><button class="button secondary" id="openPDF">Open PDF</button><button class="button secondary" id="copyPDF">Copy PDF</button></div>
-          </article>
-        </div>
-      </section>` : "";
+  const screenshotActions = `
+    <button class="button secondary" id="copyImage">Copy image</button>
+    <button class="button primary" id="screenshotURLAction" title="Public screenshot link">Screenshot link</button>`;
   app.innerHTML = `
-    <div class="editor-app">
+    <div class="editor-app${payload.canPublishImage ? " screenshot-document" : ""}">
       <header class="editor-header">
-        <div><p class="kicker">Visual story editor</p><h1>Shape the story before you share it</h1><p>Edit like a document, then choose and mark up the photos that explain each ${escapeHTML(sectionLabelLower)}.</p></div>
-        <div class="header-sharing">
-          <div class="total-savings"><span>Total saved ${infoButton("Total estimated GPT-6 Sol input cost saved across every completed recording in this Library, using the same assumptions shown below.", "total savings")}</span><strong id="totalEstimatedSavings">${formatCurrency(payload.totalEstimatedCostSaved)}</strong></div>
-          <div class="header-actions"><span id="saveStatus">Saved</span>${standardActions}</div>
-          <div class="public-link-row" id="publicLinkRow" hidden><span class="public-link-value" id="publicLink"></span><span id="publicLinkStatus"></span></div>
+        <div class="segmented modes" aria-label="Document mode">
+          <button id="editMode" aria-pressed="true">Edit</button>
+          <button id="readMode" aria-pressed="false">Read</button>
+        </div>
+        <div class="header-actions">
+          <span id="saveStatus" role="status">Saved</span>
+          ${payload.canPublishImage ? screenshotActions : standardActions}
         </div>
       </header>
+      <div class="public-link-row" id="publicLinkRow" hidden><span class="public-link-value" id="publicLink"></span><span id="publicLinkStatus"></span></div>
+      ${payload.canPublishImage ? `
+        <div class="formats">
+          <span id="screenshotPublicURL" class="public-link-value"></span>
+          <button class="button secondary" id="openPDF">Open PDF</button>
+          <button class="button secondary" id="copyPDF">Copy PDF</button>
+        </div>` : ""}
+      <details class="details-panel">
+        <summary>Document details${payload.transcriptSegments?.length ? " & transcript" : ""}${payload.story.reviewGaps?.length ? " · " + payload.story.reviewGaps.length + " to verify" : ""}</summary>
       ${payload.story.reviewGaps?.length ? `<details class="review-panel"><summary>Passages to verify (${payload.story.reviewGaps.length})</summary><div class="transcript-scroll">${payload.story.reviewGaps.map(s => `<p><time>${formatSeconds(s.start)}</time> ${pointingText(s.text)}</p>`).join("")}</div></details>` : ""}
-      <section id="reviewQuestions" class="review-panel" hidden></section>
       ${payload.transcriptSegments?.length ? `<section class="review-panel"><button class="button secondary" id="auditTranscript">Review story against transcript</button><div id="auditResults" aria-live="polite"></div></section><details class="review-panel"><summary>Full transcript</summary><div class="transcript-scroll">${payload.transcriptSegments.filter(segment => segment.text.trim()).map(segment =>
         `<p><time>${formatSeconds(segment.start)}</time> ${pointingText(segment.text)}</p>`).join("")}</div></details>` : ""}
       ${efficiency}
-      ${screenshotOptions}
+      <div class="total-savings"><span>Total saved ${infoButton("Total estimated GPT-6 Sol input cost saved across every completed recording in this Library, using the same assumptions shown below.", "total savings")}</span><strong id="totalEstimatedSavings">${formatCurrency(payload.totalEstimatedCostSaved)}</strong></div>
+      </details>
+      <section id="reviewQuestions" class="review-panel" hidden></section>
       <nav class="editor-toolbar" aria-label="Text formatting">
         ${tool("paragraph", "Text", true)}${tool("bold", "<strong>B</strong>")}${tool("italic", "<em>I</em>")}${tool("bulletList", "• Bullets", true)}${tool("orderedList", "1. List", true)}${tool("blockquote", "Callout", true)}<span class="divider"></span>${tool("undo", "↶")}${tool("redo", "↷")}<span class="toolbar-tip">Click anywhere to write · select text to format</span>
       </nav>
       <label class="source-field"><span>Source URL</span><input id="sourceURL" type="url" value="${escapeAttribute(payload.story.sourceURL || "")}" placeholder="https://example.com/page" aria-label="Source URL" /></label>
+      <a id="readSource" class="page-link" hidden></a>
       <section class="paper" id="storyEditor"></section>
       <footer><span>The PDF follows this same order and keeps every divider, image, list, and callout.</span><button class="button secondary" id="addStep">+ Add another ${escapeHTML(sectionLabelLower)}</button></footer>
     </div>
     <dialog id="imagePicker" class="image-picker"><div class="picker-card" id="pickerCard"></div></dialog>`;
 }
 
+function setReadMode(reading: boolean): void {
+  document.body.classList.toggle("reading", reading);
+  editor.setEditable(!reading, false);
+  editor.view.dom.setAttribute("aria-label", reading ? "Visual story" : "Edit visual story");
+  mustFind("#editMode").setAttribute("aria-pressed", String(!reading));
+  mustFind("#readMode").setAttribute("aria-pressed", String(reading));
+  const source = mustFind<HTMLAnchorElement>("#readSource");
+  const url = pageAddress(mustFind<HTMLInputElement>("#sourceURL").value);
+  source.hidden = !reading || !url;
+  source.href = url || "";
+  source.textContent = url || "";
+  document.querySelectorAll<HTMLButtonElement>(".story-image").forEach(button => {
+    const link = button.parentElement?.querySelector<HTMLAnchorElement>(".page-link");
+    button.disabled = reading && !link;
+    button.setAttribute("aria-label", reading ? link ? "Open " + link.href : "Screenshot" : "Choose or edit image");
+  });
+}
+
 function bindShellEvents(): void {
+  mustFind<HTMLButtonElement>("#editMode").onclick = () => setReadMode(false);
+  mustFind<HTMLButtonElement>("#readMode").onclick = () => setReadMode(true);
   document.querySelectorAll<HTMLButtonElement>("[data-action]").forEach((button) => {
     button.addEventListener("pointerdown", (event) => event.preventDefault());
     button.addEventListener("click", () => runAction(button.dataset.action || ""));
@@ -596,6 +637,7 @@ function send(type: BridgeMessage["type"]): void {
   if (sourceValue && !sourceURL) {
     sourceInput.setCustomValidity("Enter a valid HTTP or HTTPS web address.");
     if (type !== "save") {
+      if (!editor.isEditable) setReadMode(false);
       sourceInput.reportValidity();
       setStatus("Check the source URL", true);
       scheduleAutosave();
@@ -680,14 +722,6 @@ function updateScreenshotURLAction(): void {
         ? "Update the URL to match this screenshot."
         : "Create a public URL when you are ready.";
   }
-  const guidance = document.querySelector<HTMLElement>("#screenshotShareGuidance");
-  if (guidance) {
-    guidance.textContent = payload.publicImageURL && isCurrent
-      ? "Your screenshot URL was copied automatically after capture. Copy it again here, or use the PDF version."
-      : payload.publicImageURL
-        ? "Your screenshot changed. Update its URL before sharing, or use the PDF version."
-        : "Create and copy a screenshot URL here, or use the PDF version.";
-  }
 }
 
 function screenshotURLActionLabel(): string {
@@ -707,7 +741,7 @@ function isPublishAction(action?: BridgeMessage["type"]): boolean {
 }
 
 function publicPDFActionLabel(): string {
-  return "Get Link";
+  return payload.publicPDFURL && !payload.publicPDFNeedsCleanup ? "Copy PDF link" : "Get PDF link";
 }
 
 function publicPDFActionHelp(): string {
@@ -800,6 +834,7 @@ function addStep(): void {
     narrative: "Add the next part of the document.",
     transcript: "",
     imageFilename: previous?.imageFilename,
+    imageSourceURL: previous?.imageSourceURL,
     imageAnnotations: []
   };
   editor.chain().focus("end").insertContent(stepNode(step, steps.length)).run();
@@ -868,7 +903,10 @@ function serializeStory(): Story {
     const body = children(node).filter((child) => ["paragraph", "bulletList", "orderedList", "blockquote"].includes(child.type || ""));
     const narrativeHTML = renderBlocks(body);
     const images = children(node).filter((child) => child.type === "storyImage" && child.attrs?.filename)
-      .map((image) => ({ filename: String(image.attrs!.filename), annotations: parseAnnotations(image.attrs?.annotations) }));
+      .map((image) => ({
+        filename: String(image.attrs!.filename), sourceURL: pageAddress(image.attrs?.sourceURL),
+        annotations: parseAnnotations(image.attrs?.annotations)
+      }));
     return {
       id: String(node.attrs?.id || crypto.randomUUID()),
       startSeconds: Number(node.attrs?.startSeconds || 0),
@@ -889,6 +927,16 @@ function serializeStory(): Story {
     summary, summaryHTML, keyPoints, steps, reviewGaps: payload.story.reviewGaps
   };
 }
+
+function pageAddress(raw?: string): string | undefined {
+  if (raw && /^[a-z][a-z\d+.-]*:/i.test(raw) && !/^https?:\/\//i.test(raw)) return undefined;
+  const value = normalizeSourceURL(raw || "");
+  if (!value) return undefined;
+  const parsed = new URL(value);
+  return parsed.username || parsed.password ? undefined : value;
+}
+
+let draftPage = "";
 
 function openImagePicker(stepIndex: number, imageIndex = 0): void {
   activeStepIndex = stepIndex;
@@ -920,10 +968,16 @@ function renderPicker(): void {
       <span>${frame ? `${candidateIndex + 1} of ${candidates.length}` : "No images"}</span>
     </div>
     ${frame ? `<div class="picker-stage-row"><button class="arrow" id="previousFrame" data-tooltip="Previous screenshot" aria-label="Previous screenshot" title="Previous screenshot" ${candidateIndex === 0 ? "disabled" : ""}>←</button><figure><div class="markup-stage ${drawingMode ? "drawing" : ""}" id="markupStage"><img src="${escapeAttribute(frame.filename)}" alt="Screenshot ${candidateIndex + 1}" />${draftCrop ? cropOverlay(draftCrop) : ""}${draftAnnotations.map((annotation) => markupAnnotationElement(annotation).outerHTML).join("")}</div><figcaption><strong>${escapeHTML(frame.filename.split("/").at(-1) || frame.filename)}</strong><span>${formatSeconds(frame.seconds)} · ${frame.seconds < step.startSeconds ? "Before section" : frame.seconds > step.endSeconds ? "After section" : "Within section"}</span></figcaption></figure><button class="arrow" id="nextFrame" data-tooltip="Next screenshot" aria-label="Next screenshot" title="Next screenshot" ${candidateIndex === candidates.length - 1 ? "disabled" : ""}>→</button></div>` : `<div class="empty-picker">No screenshots are available for this recording.</div>`}
+    <label class="image-source"><span>Image source</span><input id="imageSource" type="url" value="${escapeAttribute(draftPage)}" placeholder="https://example.com/page" /></label>
     <div class="picker-actions"><button class="button secondary" id="textOnly">${sectionImages(step)[activeImageIndex] ? "Remove this photo" : sectionImages(step).length ? "Cancel" : "Keep text only"}</button><span>${drawingMode === "crop" ? "Drag to select the area to keep." : drawingMode ? "Drag on the screenshot to add markup." : `Section ${formatRange(step.startSeconds, step.endSeconds)} · Browse before and after with the arrows.`}</span><button class="button secondary" id="useAndAddFrame" ${frame ? "" : "disabled"}>Use & add another</button><button class="button primary" id="useFrame" ${frame ? "" : "disabled"}>Use this image</button></div>
     <p class="frame-narration" role="status" id="frameNarration">${frame ? nearbyNarration(frame.seconds) : ""}</p>
     <div class="filmstrip">${candidates.map((item, index) => `<button data-frame-index="${index}" class="${index === candidateIndex ? "active" : ""}" aria-label="Choose screenshot at ${formatSeconds(item.seconds)}" title="${formatSeconds(item.seconds)}"><img src="${escapeAttribute(item.filename)}" alt="" /><span>${formatSeconds(item.seconds)}</span></button>`).join("")}</div>`;
 
+  const pageField = mustFind<HTMLInputElement>("#imageSource");
+  pageField.oninput = () => {
+    draftPage = pageField.value;
+    pageField.setCustomValidity("");
+  };
   mustFind<HTMLButtonElement>("#closePicker").onclick = closePicker;
   mustFind<HTMLButtonElement>("#bestFrames").onclick = () => changeFrameCollection(false);
   mustFind<HTMLButtonElement>("#allFrames").onclick = () => changeFrameCollection(true);
@@ -1019,7 +1073,12 @@ async function auditTranscript(): Promise<void> {
             clarificationAnswer: clarificationQuestion === previous.clarificationQuestion ? previous.clarificationAnswer : undefined };
           replaceStep(updated, index);
         } else {
-          editor.commands.insertContentAt(editor.state.doc.content.size, stepNode(suggestion, steps.length));
+          editor.commands.insertContentAt(editor.state.doc.content.size, stepNode({
+            ...suggestion,
+            ...imageFields(sectionImages(suggestion).map(image => ({
+              ...image, sourceURL: payload.frames.find(frame => frame.filename === image.filename)?.sourceURL
+            })))
+          }, steps.length));
         }
         use.disabled = true;
         use.textContent = "Applied";
@@ -1184,13 +1243,16 @@ function syncDraftAnnotations(): void {
   if (activeStepIndex === undefined) return;
   const step = serializeStory().steps[activeStepIndex];
   const selected = sectionImages(step)[activeImageIndex];
-  draftAnnotations = candidates[candidateIndex]?.filename === selected?.filename ? [...selected.annotations] : [];
+  const frame = candidates[candidateIndex];
+  const same = !!frame && !!selected && frame.filename === selected.filename;
+  draftPage = (same ? selected.sourceURL : frame?.sourceURL) ?? "";
+  draftAnnotations = same ? [...selected.annotations] : [];
 }
 
 function imageNodes(images: SectionImage<Annotation>[], stepIndex: number): JSONContent[] {
-  return [...images, { filename: "", annotations: [] }].map((image, imageIndex) => ({
+  return [...images, { filename: "", annotations: [], sourceURL: undefined }].map((image, imageIndex) => ({
     type: "storyImage",
-    attrs: { stepIndex, imageIndex, filename: image.filename, annotations: JSON.stringify(image.annotations) }
+    attrs: { stepIndex, imageIndex, filename: image.filename, sourceURL: image.sourceURL || "", annotations: JSON.stringify(image.annotations) }
   }));
 }
 
@@ -1224,6 +1286,13 @@ async function applyImage(frame: Frame | undefined, annotations: Annotation[], a
   if (activeStepIndex === undefined) return;
   const stepIndex = activeStepIndex;
   const images = sectionImages(serializeStory().steps[stepIndex]);
+  const sourceURL = pageAddress(draftPage);
+  if (frame && draftPage.trim() && !sourceURL) {
+    const field = mustFind<HTMLInputElement>("#imageSource");
+    field.setCustomValidity("Use a web address without embedded credentials.");
+    field.reportValidity();
+    return;
+  }
   if (frame && draftCrop) {
     const dialog = mustFind<HTMLDialogElement>("#imagePicker");
     const card = mustFind<HTMLElement>("#pickerCard");
@@ -1234,7 +1303,7 @@ async function applyImage(frame: Frame | undefined, annotations: Annotation[], a
       const result = await bridge.postMessage({ action: "crop", filename: frame.filename, crop: draftCrop });
       if (!dialog.open || activeStepIndex !== stepIndex) return;
       annotations = annotationsInsideCrop(annotations, result.crop);
-      frame = {filename: result.filename, seconds: frame.seconds};
+      frame = {filename: result.filename, seconds: frame.seconds, sourceURL};
       payload.frames.push(frame);
     } catch (error) {
       mustFind<HTMLElement>("#frameNarration").textContent = String(error);
@@ -1243,7 +1312,9 @@ async function applyImage(frame: Frame | undefined, annotations: Annotation[], a
       card.inert = false;
     }
   }
-  if (frame) images.splice(activeImageIndex, 1, { filename: frame.filename, annotations: [...annotations] });
+  if (frame) images.splice(activeImageIndex, 1, {
+    filename: frame.filename, sourceURL, annotations: [...annotations]
+  });
   else images.splice(activeImageIndex, 1);
   replaceSectionImages(stepIndex, images);
   closePicker();

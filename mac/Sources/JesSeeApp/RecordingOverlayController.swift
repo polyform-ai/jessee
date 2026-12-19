@@ -372,12 +372,10 @@ private struct RecordingHUDView: View {
           .font(.system(size: 10, weight: .semibold)).foregroundStyle(.orange)
           .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
       }
-      Text(
-        hoveredControl
-          ?? "Hover a control for help · click the active tool again to return to the page"
-      )
-      .font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
-      .contentTransition(.opacity)
+      Text(hoveredControl ?? (model.tool == nil ? "Recording" : "Select the active tool again to return to the page"))
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(hoveredControl == nil ? Color.secondary : .primary)
+        .contentTransition(.opacity)
     }
     .padding(.horizontal, 13).padding(.vertical, 10)
     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
@@ -427,6 +425,7 @@ private struct RecordingToolButton: View {
   let shortcut: String
   let systemImage: String
   var isActive = false
+  @State private var hovered = false
   let onHover: (String?) -> Void
   let action: () -> Void
 
@@ -441,10 +440,13 @@ private struct RecordingToolButton: View {
     .buttonStyle(.plain)
     .padding(.vertical, 4).padding(.horizontal, 3)
     .background(
-      isActive ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 7)
+      isActive ? Color.accentColor.opacity(0.18) : Color.primary.opacity(hovered ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 7)
     )
     .foregroundStyle(isActive ? Color.accentColor : Color.primary)
-    .jesseeHoverHelp("\(title) · \(shortcut)", onChange: onHover)
+    .jesseeHoverHelp("\(title) · \(shortcut)") { message in
+      withAnimation(.easeOut(duration: 0.12)) { hovered = message != nil }
+      onHover(message)
+    }
     .accessibilityLabel(title)
     .accessibilityHint("Shortcut \(shortcut)")
   }
