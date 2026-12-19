@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <unistd.h>
+#import "FinderUploadRequest.h"
 #import <FinderSync/FinderSync.h>
 
 @interface JesSeeFinder : FIFinderSync
@@ -65,17 +66,8 @@
     return;
   }
 
-  // Only the signed app and extension share this inbox. No path goes in a
-  // distributed notification, command line, public URL scheme or clipboard.
-  NSURL *inbox = [group URLByAppendingPathComponent:@"FinderUploads" isDirectory:YES];
-  NSURL *request = [inbox URLByAppendingPathComponent:
-      [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"json"]];
-  NSData *data = [NSJSONSerialization dataWithJSONObject:@{
-    @"file": files.firstObject.path, @"host": host.path,
-    @"created": @(NSDate.date.timeIntervalSince1970)
-  } options:0 error:nil];
-  if (![manager createDirectoryAtURL:inbox withIntermediateDirectories:YES attributes:nil error:nil] ||
-      ![data writeToURL:request options:NSDataWritingAtomic error:nil]) {
+  NSURL *request = JesSeeWriteRequest(group, host, files.firstObject);
+  if (!request) {
     [self showUploadError:@"JesSee couldn’t receive this file. Use Import file in the Library."];
     return;
   }
@@ -97,9 +89,7 @@
       dispatch_async(dispatch_get_main_queue(), cancelRequest);
       return;
     }
-    [NSDistributedNotificationCenter.defaultCenter
-        postNotificationName:@"ai.polyform.jessee.finder.upload" object:nil
-        userInfo:nil deliverImmediately:YES];
+    JesSeeWakeHost();
   }];
 }
 @end

@@ -45,7 +45,8 @@ private struct FinderFixture {
   let source = try #require(files.first)
   let expected = try Data(contentsOf: source)
   let result = try await workspace.uploadFile(from: source) { copy in
-    #expect(try Data(contentsOf: copy) == expected)
+    let contents = try Data(contentsOf: copy)
+    #expect(contents == expected)
     return link
   }
   let saved = try await CaptureWorkspace(rootURL: fixture.root).load()
@@ -69,16 +70,29 @@ private struct FinderFixture {
   let other = try fixture.write(hostPath: "/tmp/Other.app")
   let cancelled = try fixture.write()
   try FileManager.default.removeItem(at: cancelled)
-  let pending = try fixture.write()
-  DistributedNotificationCenter.default().postNotificationName(
-    FinderUploadInbox.wake, object: nil, userInfo: nil, deliverImmediately: true)
+  let source = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Finder/SendRequest.m")
+  let binary = fixture.root.appendingPathComponent("send-request")
+  let compiler = Process()
+  compiler.executableURL = URL(fileURLWithPath: "/usr/bin/clang")
+  compiler.arguments = ["-fobjc-arc", "-framework", "Foundation", source.path, "-o", binary.path]
+  try compiler.run()
+  compiler.waitUntilExit()
+  try #require(compiler.terminationStatus == 0)
+  let sender = Process()
+  sender.executableURL = binary
+  sender.arguments = [fixture.root.path, fixture.host.path, fixture.file.path]
+  try sender.run()
+  sender.waitUntilExit()
+  try #require(sender.terminationStatus == 0)
   for _ in 0..<100 where files.isEmpty {
     try await Task.sleep(for: .milliseconds(20))
   }
   #expect(files == [fixture.file])
   #expect(errors.count == 3)
   #expect(FileManager.default.fileExists(atPath: other.path))
-  #expect(!FileManager.default.fileExists(atPath: pending.path))
+  let remaining = try FileManager.default.contentsOfDirectory(atPath: fixture.inbox.path)
+  #expect(remaining == [other.lastPathComponent])
   inbox.drain()
   #expect(files.count == 1)
 }
