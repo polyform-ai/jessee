@@ -291,22 +291,32 @@ const StoryImage = TiptapNode.create({
             ? "+ Add another photo to this section" : "+ Add a photo to this section";
           stage.append(empty);
         }
-        const action = document.createElement("span");
-        action.className = "story-image-action";
-        action.textContent = filename ? "Edit image" : "Choose an image";
-        stage.append(action);
         button.append(stage);
         if (filename) {
           const controls = document.createElement("div");
           controls.className = "story-image-controls";
-          for (const [title, offset] of [["Move earlier", -1], ["Move later", 1], ["Remove photo", 0]] as const) {
+          controls.setAttribute("role", "group");
+          controls.setAttribute("aria-label", "Image actions");
+          const tool = (title: string, path: string, run: () => void, label = "") => {
             const control = document.createElement("button");
             control.type = "button";
-            control.textContent = title;
-            control.onclick = () => changeSectionImage(
-              Number(currentNode.attrs.stepIndex), Number(currentNode.attrs.imageIndex), offset);
+            control.setAttribute("aria-label", title);
+            control.title = title;
+            control.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+            if (label) control.append(label);
+            control.onclick = run;
             controls.append(control);
-          }
+          };
+          tool("Edit image", "M4 16L16 4a2.8 2.8 0 014 4L8 20l-5 1zM14 6l4 4", open, "Edit");
+          tool("Edit page URL", "M10 14a5 5 0 007 0l3-3a5 5 0 00-7-7l-2 2M14 10a5 5 0 00-7 0l-3 3a5 5 0 007 7l2-2", () => {
+            open();
+            mustFind<HTMLInputElement>("#imageSource").select();
+          });
+          const change = (offset: -1 | 0 | 1) => () => changeSectionImage(
+            Number(currentNode.attrs.stepIndex), Number(currentNode.attrs.imageIndex), offset);
+          tool("Move earlier", "M12 20V4M5 11l7-7 7 7", change(-1));
+          tool("Move later", "M12 4v16M5 13l7 7 7-7", change(1));
+          tool("Remove photo", "M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7M14 10v7", change(0));
           group.append(controls);
         }
       };

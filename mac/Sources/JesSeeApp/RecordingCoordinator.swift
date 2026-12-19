@@ -41,7 +41,6 @@ final class RecordingCoordinator: NSObject, ObservableObject {
 
   var onFinished: ((Result) -> Void)?
   var onScreenshotCaptured: ((ScreenshotResult) -> Void)?
-  var onStopRequested: (() -> Void)?
 
   private let presentPicker: (any SCContentSharingPickerObserver) -> Void
   private let dismissPicker: (any SCContentSharingPickerObserver) -> Void
@@ -130,7 +129,8 @@ final class RecordingCoordinator: NSObject, ObservableObject {
     let attempt = RecordingAttempt()
     recordingAttempt = attempt
     let attemptID = attempt.id
-    pendingBrowserApplication = BrowserURLReader.frontmostSupportedBrowser()
+    pendingBrowserApplication = UserDefaults.standard.bool(forKey: "disablePageLinks")
+      ? nil : BrowserURLReader.frontmostSupportedBrowser()
     state = .choosingRecording
     let observer = RecordingPickerObserver(coordinator: self, attemptID: attemptID)
     pickerObserver = observer
@@ -160,7 +160,8 @@ final class RecordingCoordinator: NSObject, ObservableObject {
   func chooseScreenshot() {
     guard state == .idle || isFailure else { return }
     lastCaptureWasRecording = false
-    pendingBrowserApplication = BrowserURLReader.frontmostSupportedBrowser()
+    pendingBrowserApplication = UserDefaults.standard.bool(forKey: "disablePageLinks")
+      ? nil : BrowserURLReader.frontmostSupportedBrowser()
     pendingScreenshotSourceURL = pendingBrowserApplication.flatMap {
       BrowserURLReader.currentPage(for: $0)?.url
     }
@@ -171,15 +172,10 @@ final class RecordingCoordinator: NSObject, ObservableObject {
   }
 
   func stop() {
-    stop(notifyUser: true)
-  }
-
-  private func stop(notifyUser: Bool) {
     guard state == .recording, let stream else { return }
     pageMonitor?.cancel()
     state = .stopping
     overlay.setStopping()
-    if notifyUser { onStopRequested?() }
     Task {
       do { try await stream.stopCapture() } catch {
         guard self.stream === stream else { return }
@@ -191,7 +187,7 @@ final class RecordingCoordinator: NSObject, ObservableObject {
   func redo() {
     guard state == .recording else { return }
     discardCurrentRecording = true
-    stop(notifyUser: false)
+    stop()
   }
 
   func dismissError() {

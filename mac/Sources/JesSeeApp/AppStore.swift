@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import Carbon.HIToolbox
+import Combine
 import JesSeeCore
 import ServiceManagement
 import SwiftUI
@@ -82,7 +83,8 @@ final class AppStore: ObservableObject {
   private var workspace: CaptureWorkspace?
   private var workspacesByRootURL: [URL: CaptureWorkspace] = [:]
   private var processingTasks: [ProcessingTaskKey: Task<Void, Never>] = [:]
-  private var processingNotificationTasks: [ProcessingTaskKey: Task<Void, Never>] = [:]
+  private let activities = ActivityBannerController()
+  private var captureVisibility: AnyCancellable?
   private var sessionRefreshOperation: SessionRefreshOperation?
   private var refreshScheduleTask: Task<Void, Never>?
   private var sessionPersistenceTask: Task<Void, Never>?
@@ -155,11 +157,11 @@ final class AppStore: ObservableObject {
     recorder.onScreenshotCaptured = { [weak self] result in
       Task { @MainActor in await self?.saveScreenshot(result) }
     }
-    recorder.onStopRequested = { [weak self] in
-      self?.postSystemNotification(
-        title: "JesSee is processing your recording",
-        body: "You can keep working while JesSee saves, transcribes, and builds the story.",
-        identifier: "recording-stopped-\(UUID().uuidString)")
+    captureVisibility = recorder.$state.sink { [weak self] state in
+      switch state {
+      case .idle, .failed: self?.activities.hiddenForCapture = false
+      default: self?.activities.hiddenForCapture = true
+      }
     }
     appHotKeys = GlobalHotKeyController(
       signature: 0x4A53_5343,
@@ -442,25 +444,32 @@ final class AppStore: ObservableObject {
         return
       }
       guard let workspace else { throw JesSeeError.outputFolderUnavailable }
+      let saveToLibrary = UserDefaults.standard.object(forKey: "saveUploads") as? Bool ?? true
+      let activity = activities.begin(url.lastPathComponent, phase: .upload)
       isUploadingFile = true
       Task {
-        defer { isUploadingFile = false }
+        defer { isUploadingFile = false; activities.end(activity) }
         do {
           let contentType = type?.preferredMIMEType ?? "application/octet-stream"
           let result = try await withPolyformAuthentication { client, token in
-            try await workspace.uploadFile(from: url) { file in
+            try await workspace.uploadFile(from: url, saveToLibrary: saveToLibrary) { file in
               try await client.publishFileForSingleDownload(
                 at: file, contentType: contentType, accessToken: token)
             }
           }
-          copyToPasteboard(result.link.absoluteString)
-          guard let record = result.record else {
+          if let record = result.record {
+            replace(record, from: workspace)
+            if !uploadOnly, isCurrentWorkspace(workspace) { selectedCaptureID = record.id }
+          }
+          guard copyToPasteboard(result.link.absoluteString) else {
+            show(.error("Upload finished but the clipboard was unavailable."), asSystemNotification: true)
+            return
+          }
+          if saveToLibrary && result.record == nil {
             show(.error("Link copied, but JesSee could not save this upload to the Library."), asSystemNotification: true)
             return
           }
-          replace(record, from: workspace)
-          if !uploadOnly, isCurrentWorkspace(workspace) { selectedCaptureID = record.id }
-          show(.success("One-time download link copied."), asSystemNotification: true)
+          confirmUpload(url.lastPathComponent)
         } catch {
           show(.error(error.localizedDescription), asSystemNotification: true)
         }
@@ -472,8 +481,20 @@ final class AppStore: ObservableObject {
 
   func copyUploadLink(_ record: CaptureRecord) {
     guard let link = record.singleUseURL else { return }
-    copyToPasteboard(link)
-    show(.success("Original one-time link copied."))
+    guard copyToPasteboard(link) else {
+      show(.error("Could not write to the clipboard."))
+      return
+    }
+    confirmUpload(record.title)
+  }
+
+  private func confirmUpload(_ name: String) {
+    show(.success("One-time link copied to clipboard."))
+    guard UserDefaults.standard.object(forKey: "notifyLinkCopied") as? Bool ?? true else { return }
+    postSystemNotification(
+      title: "Link copied to clipboard", body: "\(name) · One-time download link",
+      identifier: "upload-\(UUID().uuidString)",
+      sound: UserDefaults.standard.bool(forKey: "uploadSound"))
   }
 
   func startRecording() {
@@ -933,6 +954,10 @@ final class AppStore: ObservableObject {
       return
     }
     do {
+      let activity = activities.begin(
+        source == .recording ? "Screen recording" : url.lastPathComponent, phase: .saving)
+      var handedOff = false
+      defer { if !handedOff { activities.end(activity) } }
       let record = try await workspace.importMedia(
         from: url,
         source: source,
@@ -944,14 +969,13 @@ final class AppStore: ObservableObject {
       guard isCurrentWorkspace(workspace) else { return }
       captures = await workspace.allRecords()
       guard isCurrentWorkspace(workspace) else { return }
-      startProcessing(record, in: workspace, notifyStarted: source != .recording)
+      handedOff = startProcessing(record, in: workspace, activity: activity)
       recordUsage(
         .captureAdded,
         feature: source == .recording ? "screen_recording" : "video_import",
         source: source.rawValue)
-      show(.success("Saved to your library. JesSee is transcribing it now."))
     } catch {
-      show(.error(error.localizedDescription))
+      show(.error(error.localizedDescription), asSystemNotification: true)
     }
   }
 
@@ -1004,17 +1028,20 @@ final class AppStore: ObservableObject {
     }
   }
 
+  @discardableResult
   private func startProcessing(
     _ record: CaptureRecord, in processingWorkspace: CaptureWorkspace,
-    notifyStarted: Bool = false
-  ) {
+    activity: UUID? = nil
+  ) -> Bool {
     let taskKey = ProcessingTaskKey(workspace: processingWorkspace, captureID: record.id)
     guard processingTasks[taskKey] == nil,
       !hasObsoleteProcessingOwner(for: processingWorkspace)
-    else { return }
+    else { return false }
+    let progressID = activity ?? activities.begin(record.title, phase: ActivityPhase(record) ?? .saving)
     let provider = record.processingProviderMode ?? configuration.aiProviderMode
     let appStore = self
     let task = Task {
+      defer { appStore.activities.end(progressID) }
       var failedAttempts = record.automaticProcessingAttempts ?? 0
       var retryAt = record.automaticProcessingRetryAt
       guard failedAttempts < CaptureProcessingRetryPolicy.maximumAttempts else {
@@ -1033,6 +1060,7 @@ final class AppStore: ObservableObject {
             }
           }
         }
+        appStore.activities.update(progressID, .audio)
         await appStore.markProcessingActive(
           record.id, failedAttempts: failedAttempts, provider: provider,
           in: processingWorkspace)
@@ -1049,7 +1077,7 @@ final class AppStore: ObservableObject {
             recordID: record.id,
             includeScreenshotPixels: appStore.configuration.shareScreenshotsForStory
           ) { updated in
-            await appStore.replace(updated, from: processingWorkspace)
+            await appStore.updateProgress(updated, in: processingWorkspace, id: progressID)
           }
           try Task.checkCancellation()
           await appStore.markProcessingComplete(record.id, in: processingWorkspace)
@@ -1075,6 +1103,7 @@ final class AppStore: ObservableObject {
           if shouldRetry {
             let nextRetryAt = Date().addingTimeInterval(
               CaptureProcessingRetryPolicy.delaySecondsAfterFailedAttempt(failedAttempts))
+            appStore.activities.update(progressID, .retry)
             retryAt = nextRetryAt
             await appStore.markProcessingWaiting(
               record.id, failedAttempts: failedAttempts, provider: provider,
@@ -1094,7 +1123,14 @@ final class AppStore: ObservableObject {
       await appStore.finishProcessingLifecycle(taskKey, in: processingWorkspace)
     }
     processingTasks[taskKey] = task
-    if notifyStarted { notifyProcessingStarted(record, in: processingWorkspace) }
+    return true
+  }
+
+  private func updateProgress(_ record: CaptureRecord, in workspace: CaptureWorkspace, id: UUID) {
+    guard !Task.isCancelled, isCurrentWorkspace(workspace) else { return }
+    replace(record)
+    if let phase = ActivityPhase(record) { activities.update(id, phase) }
+    else { activities.end(id) }
   }
 
   private func loadLibrary() async {
@@ -1236,10 +1272,6 @@ final class AppStore: ObservableObject {
     }
     recordUsage(.storyCreated, feature: "story_creation")
     let center = UNUserNotificationCenter.current()
-    let taskKey = ProcessingTaskKey(workspace: processingWorkspace, captureID: id)
-    let notificationID = processingNotificationIdentifier(for: taskKey)
-    center.removePendingNotificationRequests(withIdentifiers: [notificationID])
-    center.removeDeliveredNotifications(withIdentifiers: [notificationID])
     _ = try? await center.requestAuthorization(options: [.alert, .sound])
     let content = UNMutableNotificationContent()
     content.title = "Your JesSee story is ready"
@@ -1253,57 +1285,17 @@ final class AppStore: ObservableObject {
     try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
   }
 
-  private func notifyProcessingStarted(
-    _ record: CaptureRecord, in processingWorkspace: CaptureWorkspace
-  ) {
-    let taskKey = ProcessingTaskKey(workspace: processingWorkspace, captureID: record.id)
-    let notificationID = processingNotificationIdentifier(for: taskKey)
-    processingNotificationTasks[taskKey]?.cancel()
-    processingNotificationTasks[taskKey] = Task { [weak self] in
-      let center = UNUserNotificationCenter.current()
-      guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else {
-        return
-      }
-      guard !Task.isCancelled, self?.processingTasks[taskKey] != nil else { return }
-      let content = UNMutableNotificationContent()
-      content.title = "JesSee is transcribing your recording"
-      content.body = "You can keep working while JesSee transcribes, chooses visuals, and builds the story."
-      content.sound = .default
-      content.interruptionLevel = .active
-      try? await center.add(
-        UNNotificationRequest(
-          identifier: notificationID, content: content, trigger: nil))
-      if Task.isCancelled || self?.processingTasks[taskKey] == nil {
-        center.removePendingNotificationRequests(withIdentifiers: [notificationID])
-        center.removeDeliveredNotifications(withIdentifiers: [notificationID])
-      }
-    }
-  }
-
   private func finishProcessingLifecycle(
     _ taskKey: ProcessingTaskKey, in processingWorkspace: CaptureWorkspace
   ) async {
     processingTasks[taskKey] = nil
-    processingNotificationTasks[taskKey]?.cancel()
-    processingNotificationTasks[taskKey] = nil
-    let center = UNUserNotificationCenter.current()
-    let notificationID = processingNotificationIdentifier(for: taskKey)
-    center.removePendingNotificationRequests(withIdentifiers: [notificationID])
-    center.removeDeliveredNotifications(withIdentifiers: [notificationID])
     guard isCurrentWorkspaceLocation(processingWorkspace) else { return }
     await loadLibrary()
   }
 
   private func cancelProcessingForWorkspaceChange() {
-    for (taskKey, task) in processingTasks {
-      task.cancel()
-      processingNotificationTasks[taskKey]?.cancel()
-      processingNotificationTasks[taskKey] = nil
-      let center = UNUserNotificationCenter.current()
-      let notificationID = processingNotificationIdentifier(for: taskKey)
-      center.removePendingNotificationRequests(withIdentifiers: [notificationID])
-      center.removeDeliveredNotifications(withIdentifiers: [notificationID])
-    }
+    activities.clearVideos()
+    for task in processingTasks.values { task.cancel() }
   }
 
   private func isCurrentWorkspace(_ candidate: CaptureWorkspace) -> Bool {
@@ -1373,10 +1365,6 @@ final class AppStore: ObservableObject {
     return processingTasks.keys.contains {
       $0.workspaceRootURL == candidate.rootURL && $0.workspaceID != workspaceID
     }
-  }
-
-  private func processingNotificationIdentifier(for taskKey: ProcessingTaskKey) -> String {
-    "processing-\(taskKey.captureID)-\(taskKey.workspaceID.hashValue)"
   }
 
   private func persistConfiguration() {
@@ -1713,9 +1701,10 @@ final class AppStore: ObservableObject {
     }
   }
 
-  private func copyToPasteboard(_ value: String) {
+  @discardableResult
+  private func copyToPasteboard(_ value: String) -> Bool {
     NSPasteboard.general.clearContents()
-    NSPasteboard.general.setString(value, forType: .string)
+    return NSPasteboard.general.setString(value, forType: .string)
   }
 
   private func show(_ value: Notice, asSystemNotification: Bool = false) {
@@ -1740,7 +1729,7 @@ final class AppStore: ObservableObject {
     }
   }
 
-  private func postSystemNotification(title: String, body: String, identifier: String) {
+  private func postSystemNotification(title: String, body: String, identifier: String, sound: Bool = true) {
     Task {
       let center = UNUserNotificationCenter.current()
       guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else {
@@ -1749,7 +1738,7 @@ final class AppStore: ObservableObject {
       let content = UNMutableNotificationContent()
       content.title = title
       content.body = body
-      content.sound = .default
+      if sound { content.sound = .default }
       content.interruptionLevel = .active
       try? await center.add(
         UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
