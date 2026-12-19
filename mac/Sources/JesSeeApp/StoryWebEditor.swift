@@ -14,6 +14,7 @@ struct StoryWebEditor: NSViewRepresentable {
   struct Frame: Encodable {
     var filename: String
     var seconds: Double
+    var sourceURL: String?
   }
 
   struct Payload: Encodable {
@@ -163,12 +164,13 @@ struct StoryWebEditor: NSViewRepresentable {
       Frame(
         filename: filename,
         seconds: record.imageTimes?[filename]
-          ?? fallbackFrameTime(index: index, count: record.imageFilenames.count))
+          ?? fallbackFrameTime(index: index, count: record.imageFilenames.count),
+        sourceURL: record.pageURL(for: filename))
     }
     var seen = Set(frames.map(\.filename))
     for step in story.steps {
       for image in step.images where seen.insert(image.filename).inserted {
-        frames.append(Frame(filename: image.filename, seconds: step.startSeconds))
+        frames.append(Frame(filename: image.filename, seconds: step.startSeconds, sourceURL: image.sourceURL))
       }
     }
     return frames
@@ -222,6 +224,19 @@ struct StoryWebEditor: NSViewRepresentable {
         let arguments = String(data: data, encoding: .utf8)
       else { return }
       webView?.evaluateJavaScript("window.jesseeDidSave(...\(arguments))")
+    }
+
+    func webView(
+      _ webView: WKWebView, decidePolicyFor action: WKNavigationAction
+    ) async -> WKNavigationActionPolicy {
+      let url = action.request.url
+      if action.navigationType == .linkActivated {
+        if let url, PageChange.webAddress(url.absoluteString) != nil {
+          NSWorkspace.shared.open(url)
+        }
+        return .cancel
+      }
+      return url?.isFileURL == true || url?.scheme == "about" ? .allow : .cancel
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

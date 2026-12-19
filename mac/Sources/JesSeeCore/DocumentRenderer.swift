@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import Foundation
 
 @MainActor
@@ -22,7 +23,8 @@ public enum DocumentRenderer {
 
     let view = StoryPDFView(story: story, directory: directory)
     let pdf = view.dataWithPDF(inside: view.bounds)
-    try pdf.write(to: directory.appendingPathComponent(pdfFilename), options: .atomic)
+    let linkedPDF = view.addPageLinks(to: pdf)
+    try linkedPDF.write(to: directory.appendingPathComponent(pdfFilename), options: .atomic)
     return (htmlFilename, pdfFilename)
   }
 
@@ -35,8 +37,11 @@ public enum DocumentRenderer {
           let annotations = image.annotations.map { annotation in
             "<span class=\"annotation \(annotation.kind.rawValue)\" style=\"left:\(percent(annotation.x));top:\(percent(annotation.y));width:\(percent(annotation.width));height:\(percent(annotation.height))\"></span>"
           }.joined()
+          let link = PageChange.webAddress(image.sourceURL).map {
+            "<figcaption class=\"source\"><a href=\"\(escapeAttribute($0))\">\(escape($0))</a></figcaption>"
+          } ?? ""
           return
-            "<figure class=\"step-image\"><div class=\"image-frame\"><img src=\"\(escapeAttribute(image.filename))\" alt=\"Screenshot for \(escapeAttribute(step.title))\">\(annotations)</div></figure>"
+            "<figure class=\"step-image\"><div class=\"image-frame\"><img src=\"\(escapeAttribute(image.filename))\" alt=\"Screenshot for \(escapeAttribute(step.title))\">\(annotations)</div>\(link)</figure>"
         }.joined()
       let narrative = narrativeHTML(for: step)
       return """
@@ -85,6 +90,8 @@ public enum DocumentRenderer {
 @MainActor
 private final class StoryPDFView: NSView {
   private struct ImageLayout {
+    var url: URL?
+    var linkHeight: CGFloat { url == nil ? 0 : 24 }
     var image: NSImage
     var annotations: [StoryAnnotation]
     var width: CGFloat
@@ -154,12 +161,13 @@ private final class StoryPDFView: NSView {
         else { return nil }
         let scale = min(contentWidth / image.size.width, 430 / image.size.height)
         return ImageLayout(
+          url: PageChange.webAddress(visual.sourceURL).flatMap { URL(string: $0) },
           image: image, annotations: visual.annotations, width: image.size.width * scale,
           height: image.size.height * scale)
       }
       let total =
         47 + titleHeight + 12 + narrativeHeight
-        + images.reduce(CGFloat(0)) { $0 + 22 + $1.height } + 42
+        + images.reduce(CGFloat(0)) { $0 + 22 + $1.height + $1.linkHeight } + 42
       defer { y += total }
       return StepLayout(
         index: index, step: step, y: y, titleHeight: titleHeight, narrative: narrative,
@@ -170,7 +178,24 @@ private final class StoryPDFView: NSView {
       height: max(1_024, (layouts.last.map { $0.y + $0.totalHeight } ?? y) + 70))
   }
 
+  private var pageLinks: [(URL, NSRect)] = []
+
+  func addPageLinks(to data: Data) -> Data {
+    guard !pageLinks.isEmpty, let pdf = PDFDocument(data: data), let page = pdf.page(at: 0)
+    else { return data }
+    for (url, rect) in pageLinks {
+      let bounds = NSRect(
+        x: rect.minX, y: self.bounds.height - rect.maxY, width: rect.width, height: rect.height)
+      let link = PDFAnnotation(bounds: bounds, forType: .link, withProperties: nil)
+      link.border = nil
+      link.url = url
+      page.addAnnotation(link)
+    }
+    return pdf.dataRepresentation() ?? data
+  }
+
   override func draw(_ dirtyRect: NSRect) {
+    pageLinks.removeAll()
     NSColor.white.setFill()
     bounds.fill()
     let x = margin
@@ -242,6 +267,16 @@ private final class StoryPDFView: NSView {
         lineColor.setStroke()
         NSBezierPath(roundedRect: imageRect, xRadius: 8, yRadius: 8).stroke()
         imageY += visual.height
+        if let url = visual.url {
+          let rect = NSRect(x: x, y: imageY + 5, width: contentWidth, height: 18)
+          let style = NSMutableParagraphStyle()
+          style.lineBreakMode = .byTruncatingMiddle
+          (url.absoluteString as NSString).draw(in: rect, withAttributes: [
+            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: purple, .paragraphStyle: style,
+          ])
+          pageLinks.append((url, imageRect.union(rect)))
+          imageY += visual.linkHeight
+        }
       }
     }
   }

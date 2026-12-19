@@ -51,7 +51,9 @@ private struct HeaderView: View {
         .frame(width: 36, height: 36)
         VStack(alignment: .leading, spacing: 1) {
           Text("JesSee").font(.headline)
-          Text("Turn a walkthrough into a story").font(.caption).foregroundStyle(.secondary)
+          Text(hoveredAction ?? "Capture and share")
+            .font(.caption).foregroundStyle(hoveredAction == nil ? Color.secondary : accent)
+            .contentTransition(.opacity)
         }
         Spacer()
         if store.isConfigured {
@@ -68,13 +70,6 @@ private struct HeaderView: View {
             Image(systemName: "power")
           }.jesseeHoverHelp("Quit JesSee", onChange: showAction)
         }
-      }
-      if store.isConfigured {
-        Text(hoveredAction ?? "Hover an icon to see what it does")
-          .font(.system(size: 10, weight: .medium))
-          .foregroundStyle(hoveredAction == nil ? .tertiary : .secondary)
-          .frame(maxWidth: .infinity, alignment: .trailing)
-          .contentTransition(.opacity)
       }
     }
     .buttonStyle(.borderless)
@@ -368,7 +363,7 @@ private struct RecentCapturesView: View {
         }
       }
       if store.recentCaptures.isEmpty {
-        Text("Your recordings, screenshots, and imported videos will appear here.")
+        Text("Recordings, screenshots and uploads will appear here.")
           .font(.caption).foregroundStyle(.secondary).padding(.vertical, 8)
       } else {
         ForEach(store.recentCaptures) { record in
@@ -385,42 +380,120 @@ private struct CaptureRow: View {
   let openEditor: () -> Void
 
   var body: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: 4) {
       Button(action: openEditor) {
-        HStack(spacing: 10) {
-          Image(systemName: sourceIcon)
-            .foregroundStyle(record.stage == .failed ? .red : accent)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(record.title).lineLimit(1).font(.subheadline.weight(.medium))
-            Text(record.stage.label).font(.caption).foregroundStyle(
-              record.stage == .failed ? .red : .secondary)
-          }
-          Spacer()
-          if record.stage.isProcessing { ProgressView().controlSize(.small) }
-          Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
-            .foregroundStyle(.tertiary)
-        }
-        .contentShape(Rectangle())
+        LibraryItem(record: record, store: store)
       }
       .buttonStyle(.plain)
       Menu {
-        if record.pdfFilename != nil { Button("Open PDF") { store.openPDF(record) } }
-        Button("Show in Finder") { store.reveal(record) }
+        ItemActions(record: record, store: store)
       } label: {
         Image(systemName: "ellipsis").frame(width: 24, height: 24)
       }
       .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
       .help("More actions")
     }
-    .padding(.vertical, 2)
+  }
+}
+
+private extension CaptureRecord {
+  var isUploadedPDF: Bool {
+    source == .uploadedFile && (mediaFilename as NSString).pathExtension.lowercased() == "pdf"
   }
 
-  private var sourceIcon: String {
-    switch record.source {
-    case .recording: "record.circle"
-    case .importedVideo: "film"
-    case .screenshot: "camera.viewfinder"
+  var itemKind: (label: String, icon: String, tint: Color) {
+    switch source {
+    case .uploadedFile:
+      isUploadedPDF ? ("Uploaded PDF", "doc.richtext.fill", .red) : ("File upload", "arrow.up.doc.fill", .teal)
+    case .screenshot: ("Screenshot", "camera.viewfinder", .blue)
+    case .recording, .importedVideo:
+      pdfFilename == nil ? (stage == .ready ? "Story" : source.label, "film", accent) : ("Story PDF", "doc.text.image", accent)
     }
+  }
+}
+
+private struct ItemActions: View {
+  let record: CaptureRecord
+  @ObservedObject var store: AppStore
+
+  var body: some View {
+    if record.singleUseURL != nil {
+      Button("Copy one-time link") { store.copyUploadLink(record) }
+    }
+    if record.pdfFilename != nil { Button("Open PDF") { store.openPDF(record) } }
+    Button("Show in Finder") { store.reveal(record) }
+  }
+}
+
+private struct LibraryItem: View {
+  let record: CaptureRecord
+  @ObservedObject var store: AppStore
+  @State private var hovered = false
+
+  var body: some View {
+    let kind = record.itemKind
+    HStack(spacing: 10) {
+      Image(systemName: kind.icon)
+        .font(.system(size: 16, weight: .medium))
+        .foregroundStyle(kind.tint)
+        .frame(width: 34, height: 36)
+        .background(kind.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+      VStack(alignment: .leading, spacing: 4) {
+        Text(record.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+          .truncationMode(.middle)
+        HStack(spacing: 5) {
+          Text(kind.label)
+          Text("·")
+          if record.stage == .ready {
+            Text(record.createdAt, format: .dateTime.month(.abbreviated).day().hour().minute())
+          } else {
+            Text(record.stage.label).foregroundStyle(record.stage == .failed ? Color.red : .secondary)
+          }
+        }
+        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+      }
+      Spacer(minLength: 0)
+      if record.stage.isProcessing { ProgressView().controlSize(.small) }
+    }
+    .padding(6)
+    .background(Color.primary.opacity(hovered ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 10))
+    .contentShape(Rectangle())
+    .jesseeHoverHelp(record.title + " · " + kind.label) { value in
+      withAnimation(.easeOut(duration: 0.14)) { hovered = value != nil }
+    }
+    .contextMenu { ItemActions(record: record, store: store) }
+  }
+}
+
+private struct UploadDetail: View {
+  let record: CaptureRecord
+  @ObservedObject var store: AppStore
+
+  var body: some View {
+    let kind = record.itemKind
+    VStack(spacing: 16) {
+      Image(systemName: kind.icon).font(.system(size: 42)).foregroundStyle(kind.tint)
+        .frame(width: 84, height: 84)
+        .background(kind.tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 20))
+      VStack(spacing: 6) {
+        Text(record.title).font(.title2.bold()).textSelection(.enabled)
+        Text(kind.label + " · " + record.createdAt.formatted()).foregroundStyle(.secondary)
+      }
+      HStack {
+        Button("Copy one-time link") { store.copyUploadLink(record) }
+          .buttonStyle(.borderedProminent).disabled(record.singleUseURL == nil)
+        Button("Show in Finder") { store.reveal(record) }
+      }.controlSize(.large)
+      Text("This link works for one download. Copying it again won’t renew it.")
+        .foregroundStyle(.secondary).font(.callout)
+      if let file = store.workspaceForEditorAction(recordID: record.id)?.mediaURL(for: record) {
+        Button("Create a new link") { store.handleFile(file, uploadOnly: true) }
+          .buttonStyle(.link).disabled(store.isUploadingFile)
+          .help("Upload the saved copy again and copy a new one-time link")
+      }
+    }
+    .multilineTextAlignment(.center).padding(36)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 
@@ -850,16 +923,9 @@ struct LibraryView: View {
   var body: some View {
     NavigationSplitView {
       List(store.captures, selection: $store.selectedCaptureID) { record in
-        VStack(alignment: .leading, spacing: 3) {
-          Text(record.title).lineLimit(1).font(.headline)
-          HStack {
-            Text(record.createdAt, style: .date)
-            Text("·")
-            Text(record.stage.label)
-          }
-          .font(.caption).foregroundStyle(.secondary)
-        }.padding(.vertical, 5).tag(record.id)
+        LibraryItem(record: record, store: store).tag(record.id)
       }
+      .navigationSplitViewColumnWidth(min: 225, ideal: 275, max: 360)
       .navigationTitle("Library")
       .toolbar {
         Button(action: store.importFile) {
@@ -872,11 +938,15 @@ struct LibraryView: View {
       if let id = store.selectedCaptureID,
         let record = store.captures.first(where: { $0.id == id })
       {
-        CaptureDetailView(store: store, record: record)
+        if record.source == .uploadedFile {
+          UploadDetail(record: record, store: store)
+        } else {
+          CaptureDetailView(store: store, record: record)
+        }
       } else {
         ContentUnavailableView(
-          "Choose a story", systemImage: "doc.richtext",
-          description: Text("Review its steps, images, and saved files."))
+          "Choose a Library item", systemImage: "books.vertical",
+          description: Text("Open a story, screenshot or uploaded file."))
       }
     }
     .frame(minWidth: 900, minHeight: 620)
@@ -932,7 +1002,7 @@ private struct CaptureDetailView: View {
       HStack(alignment: .center) {
         VStack(alignment: .leading, spacing: 4) {
           Text(record.title).font(.title2.weight(.bold)).lineLimit(1)
-          Label(record.stage.label, systemImage: stageIcon).foregroundStyle(stageColor).font(
+          Label(record.stage == .ready ? record.itemKind.label : record.stage.label, systemImage: record.stage == .ready ? record.itemKind.icon : stageIcon).foregroundStyle(stageColor).font(
             .caption)
         }
         Spacer()
@@ -1097,7 +1167,7 @@ private struct CaptureDetailView: View {
       editorTaskID: editorTaskID,
       editorID: loadedStory?.editorID,
       otherStoryVersions: store.captures
-        .filter { $0.id != record.id && $0.source != .screenshot }
+        .filter { $0.id != record.id && $0.source.isVideo }
         .map {
           StorySavingsVersion(
             recordID: $0.id, storyFilename: $0.storyFilename, duration: $0.duration)
@@ -1111,7 +1181,7 @@ private struct CaptureDetailView: View {
       : record.stage == .failed ? "exclamationmark.triangle.fill" : "clock.fill"
   }
   private var stageColor: Color {
-    record.stage == .ready ? .green : record.stage == .failed ? .red : accent
+    record.stage == .ready ? record.itemKind.tint : record.stage == .failed ? .red : accent
   }
 
   private func presentSettings() {

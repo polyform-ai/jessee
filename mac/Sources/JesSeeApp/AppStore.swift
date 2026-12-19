@@ -149,7 +149,7 @@ final class AppStore: ObservableObject {
           deleteSourceAfterImport: true,
           recordingMarkups: result.markups,
           recordingGeometry: result.geometry,
-          capturedSourceURL: result.sourceURL)
+          capturedSourceURL: result.sourceURL, pageChanges: result.pageChanges)
       }
     }
     recorder.onScreenshotCaptured = { [weak self] result in
@@ -418,43 +418,62 @@ final class AppStore: ObservableObject {
     panel.allowsMultipleSelection = false
     guard panel.runModal() == .OK, let url = panel.url else { return }
 
+    handleFile(url, uploadOnly: false)
+  }
+
+  func handleFile(_ url: URL, uploadOnly: Bool) {
+    guard !isUploadingFile else {
+      show(.error("An upload is already in progress. Try again when it finishes."), asSystemNotification: true)
+      return
+    }
     do {
       let values = try url.resourceValues(forKeys: [.contentTypeKey, .isRegularFileKey])
-      guard values.isRegularFile == true else {
-        show(.error("Choose a regular file to import."), asSystemNotification: true)
+      guard url.isFileURL, values.isRegularFile == true else {
+        show(.error("Choose a regular file."), asSystemNotification: true)
         return
       }
       let type = values.contentType ?? UTType(filenameExtension: url.pathExtension)
-      if let type, type.conforms(to: .movie) || type.conforms(to: .video) {
+      if !uploadOnly, let type, type.conforms(to: .movie) || type.conforms(to: .video) {
         Task { await addCapture(from: url, source: .importedVideo) }
-      } else {
-        guard isSignedIntoPolyform else {
-          show(.error("Sign in with Polyform in Settings to share files."), asSystemNotification: true)
-          return
+        return
+      }
+      guard isSignedIntoPolyform else {
+        show(.error("Sign in with Polyform in Settings to share files."), asSystemNotification: true)
+        return
+      }
+      guard let workspace else { throw JesSeeError.outputFolderUnavailable }
+      isUploadingFile = true
+      Task {
+        defer { isUploadingFile = false }
+        do {
+          let contentType = type?.preferredMIMEType ?? "application/octet-stream"
+          let result = try await withPolyformAuthentication { client, token in
+            try await workspace.uploadFile(from: url) { file in
+              try await client.publishFileForSingleDownload(
+                at: file, contentType: contentType, accessToken: token)
+            }
+          }
+          copyToPasteboard(result.link.absoluteString)
+          guard let record = result.record else {
+            show(.error("Link copied, but JesSee could not save this upload to the Library."), asSystemNotification: true)
+            return
+          }
+          replace(record, from: workspace)
+          if !uploadOnly, isCurrentWorkspace(workspace) { selectedCaptureID = record.id }
+          show(.success("One-time download link copied."), asSystemNotification: true)
+        } catch {
+          show(.error(error.localizedDescription), asSystemNotification: true)
         }
-        isUploadingFile = true
-        let contentType = type?.preferredMIMEType ?? "application/octet-stream"
-        Task { await shareImportedFile(url, contentType: contentType) }
       }
     } catch {
       show(.error(error.localizedDescription), asSystemNotification: true)
     }
   }
 
-  private func shareImportedFile(_ url: URL, contentType: String) async {
-    defer { isUploadingFile = false }
-    do {
-      let link = try await withPolyformAuthentication { client, token in
-        try await client.publishFileForSingleDownload(
-          at: url, contentType: contentType, accessToken: token)
-      }
-      copyToPasteboard(link.absoluteString)
-      show(.success("One-time download link copied."), asSystemNotification: true)
-    } catch JesSeeError.signInRequired {
-      show(.error("Sign in with Polyform in Settings to share files."), asSystemNotification: true)
-    } catch {
-      show(.error(error.localizedDescription), asSystemNotification: true)
-    }
+  func copyUploadLink(_ record: CaptureRecord) {
+    guard let link = record.singleUseURL else { return }
+    copyToPasteboard(link)
+    show(.success("Original one-time link copied."))
   }
 
   func startRecording() {
@@ -484,7 +503,8 @@ final class AppStore: ObservableObject {
 
   func reveal(_ record: CaptureRecord) {
     guard let workspace else { return }
-    NSWorkspace.shared.activateFileViewerSelecting([workspace.directoryURL(for: record)])
+    let url = record.source == .uploadedFile ? workspace.mediaURL(for: record) : workspace.directoryURL(for: record)
+    NSWorkspace.shared.activateFileViewerSelecting([url])
   }
 
   func openPDF(_ record: CaptureRecord) {
@@ -689,7 +709,7 @@ final class AppStore: ObservableObject {
     guard let sourceWorkspace = preferredWorkspace ?? workspace else { return 0 }
     var total = 0.0
     let recordIDs = await sourceWorkspace.allRecords()
-      .filter { $0.source != .screenshot && $0.id != excludingRecordID }
+      .filter { $0.source.isVideo && $0.id != excludingRecordID }
       .map(\.id)
     for recordID in recordIDs {
       total += await estimatedCostSaved(recordID: recordID, in: sourceWorkspace)
@@ -905,7 +925,8 @@ final class AppStore: ObservableObject {
     deleteSourceAfterImport: Bool = false,
     recordingMarkups: [RecordingMarkupStroke]? = nil,
     recordingGeometry: [RecordingFrameGeometry]? = nil,
-    capturedSourceURL: String? = nil
+    capturedSourceURL: String? = nil,
+    pageChanges: [PageChange] = []
   ) async {
     guard let workspace else {
       show(.error(JesSeeError.outputFolderUnavailable.localizedDescription))
@@ -916,6 +937,7 @@ final class AppStore: ObservableObject {
         from: url,
         source: source,
         capturedSourceURL: capturedSourceURL,
+        pageChanges: pageChanges,
         processingProviderMode: configuration.aiProviderMode,
         recordingMarkups: recordingMarkups, recordingGeometry: recordingGeometry)
       if deleteSourceAfterImport { try? FileManager.default.removeItem(at: url) }
@@ -1581,7 +1603,7 @@ final class AppStore: ObservableObject {
   }
 
   private func canProcess(_ record: CaptureRecord) -> Bool {
-    guard let provider = record.processingProviderMode ?? configuration.aiProviderMode else {
+    guard record.source.isVideo, let provider = record.processingProviderMode ?? configuration.aiProviderMode else {
       return false
     }
     switch provider {

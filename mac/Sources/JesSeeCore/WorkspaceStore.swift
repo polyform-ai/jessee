@@ -10,16 +10,52 @@ public actor CaptureWorkspace {
 
   public func load() throws -> [CaptureRecord] {
     try FileManager.default.createDirectory(at: rootURL, withIntermediateDirectories: true)
-    let indexURL = rootURL.appendingPathComponent("library.json")
-    guard FileManager.default.fileExists(atPath: indexURL.path) else {
-      records = []
-      return []
-    }
-    records = try JesSeeJSON.decoder().decode(
-      [CaptureRecord].self, from: Data(contentsOf: indexURL)
-    )
-    .sorted { $0.createdAt > $1.createdAt }
+    // Older apps can still read and update library.json without losing uploads.
+    let captures = try readIndex("library.json")
+    let uploads = try readIndex("uploads.json")
+    records = (captures + uploads).sorted { $0.createdAt > $1.createdAt }
+    hasLoaded = true
     return records
+  }
+
+  private var hasLoaded = false
+
+  private func readIndex(_ name: String) throws -> [CaptureRecord] {
+    let url = rootURL.appendingPathComponent(name)
+    guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+    return try JesSeeJSON.decoder().decode([CaptureRecord].self, from: Data(contentsOf: url))
+  }
+
+  public func uploadFile(
+    from source: URL, publish: @Sendable (URL) async throws -> URL
+  ) async throws -> (link: URL, record: CaptureRecord?) {
+    // Finder can launch us before the initial authenticated Library load.
+    if !hasLoaded { _ = try load() }
+    let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+    guard source.isFileURL, values.isRegularFile == true, values.isSymbolicLink != true else {
+      throw JesSeeError.sourceUnavailable(source.path)
+    }
+    let name = source.lastPathComponent
+    var record = CaptureRecord(
+      title: name, source: .uploadedFile, stage: .ready, mediaFilename: "original/" + name)
+    let directory = directoryURL(for: record)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    var committed = false
+    defer { if !committed { try? FileManager.default.removeItem(at: directory) } }
+    let copy = mediaURL(for: record)
+    try FileManager.default.createDirectory(
+      at: copy.deletingLastPathComponent(), withIntermediateDirectories: false)
+    try FileManager.default.copyItem(at: source, to: copy)
+    let link = try await publish(copy)
+    record.singleUseURL = link.absoluteString
+    // Preserve the one-time link even if indexing fails.
+    do {
+      try save(record)
+      committed = true
+      return (link, record)
+    } catch {
+      return (link, nil)
+    }
   }
 
   public func allRecords() -> [CaptureRecord] {
@@ -30,6 +66,7 @@ public actor CaptureWorkspace {
     from sourceURL: URL,
     source: CaptureSource,
     capturedSourceURL: String? = nil,
+    pageChanges: [PageChange] = [],
     processingProviderMode: AIProviderMode? = nil,
     recordingMarkups: [RecordingMarkupStroke]? = nil,
     recordingGeometry: [RecordingFrameGeometry]? = nil
@@ -51,7 +88,7 @@ public actor CaptureWorkspace {
     let fallbackTitle =
       source == .recording
       ? "Untitled recording" : sourceURL.deletingPathExtension().lastPathComponent
-    let record = CaptureRecord(
+    var record = CaptureRecord(
       id: id,
       createdAt: now,
       updatedAt: now,
@@ -64,6 +101,7 @@ public actor CaptureWorkspace {
       processingRetryPolicyVersion: CaptureProcessingRetryPolicy.currentVersion,
       processingProviderMode: processingProviderMode
     )
+    record.pageChanges = pageChanges.isEmpty ? nil : pageChanges
     try save(record)
     return record
   }
@@ -87,7 +125,7 @@ public actor CaptureWorkspace {
       at: sourceURL, to: directory.appendingPathComponent(filename))
 
     let normalizedSourceURL = PolyformClient.normalizedWebURL(capturedSourceURL)
-    let story = StoryDocument(
+    var story = StoryDocument(
       title: "Screenshot",
       sourceURL: normalizedSourceURL,
       summary: "",
@@ -114,12 +152,14 @@ public actor CaptureWorkspace {
       storyFilename: storyFilename,
       imageFilenames: [filename],
       imageTimes: [filename: 0])
+    record.attachPageURLs(to: &story)
     try write(story, filename: storyFilename, for: record)
     try save(record)
     return record
   }
 
   public func save(_ record: CaptureRecord) throws {
+    if !hasLoaded { _ = try load() }
     var updated = record
     updated.updatedAt = Date()
     var nextRecords = records
@@ -130,7 +170,9 @@ public actor CaptureWorkspace {
     }
     nextRecords.sort { $0.createdAt > $1.createdAt }
     let recordData = try JesSeeJSON.encoder().encode(updated)
-    let data = try JesSeeJSON.encoder().encode(nextRecords)
+    let isUpload = updated.source == .uploadedFile
+    let index = rootURL.appendingPathComponent(isUpload ? "uploads.json" : "library.json")
+    let data = try JesSeeJSON.encoder().encode(nextRecords.filter { ($0.source == .uploadedFile) == isUpload })
     let captureURL = directoryURL(for: updated).appendingPathComponent("capture.json")
     let backupURL = captureURL.deletingLastPathComponent().appendingPathComponent(
       ".capture-\(UUID().uuidString.lowercased()).backup")
@@ -140,7 +182,7 @@ public actor CaptureWorkspace {
     }
     do {
       try recordData.write(to: captureURL, options: .atomic)
-      try data.write(to: rootURL.appendingPathComponent("library.json"), options: .atomic)
+      try data.write(to: index, options: .atomic)
       records = nextRecords
       if hadCaptureMetadata { try? FileManager.default.removeItem(at: backupURL) }
     } catch {
@@ -157,7 +199,7 @@ public actor CaptureWorkspace {
   public func prepareImageChoices(for recordID: String, story: StoryDocument) async throws
     -> CaptureRecord?
   {
-    guard let record = record(id: recordID), record.source != .screenshot,
+    guard let record = record(id: recordID), record.source.isVideo,
       let duration = record.duration
     else { return record(id: recordID) }
     let existingTimes = Array((record.imageTimes ?? [:]).values)

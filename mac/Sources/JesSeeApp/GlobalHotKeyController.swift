@@ -31,7 +31,10 @@ final class GlobalHotKeyController: NSObject {
   private let handler: (UInt32) -> Void
   private let workspaceNotifications = NSWorkspace.shared.notificationCenter
   private var eventHandler: EventHandlerRef?
-  private var hotKeys: [EventHotKeyRef] = []
+  private var hotKeys: [UInt32: EventHotKeyRef] = [:]
+  private var pendingRefresh: DispatchWorkItem?
+  private var retryIndex = 0
+  private let retryDelays = [0.5, 2.0, 5.0, 15.0]
 
   init(
     signature: OSType,
@@ -43,23 +46,55 @@ final class GlobalHotKeyController: NSObject {
     self.handler = handler
     super.init()
     refreshRegistrations()
-    for name in [NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+    for name in [
+      NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+      NSWorkspace.sessionDidBecomeActiveNotification,
+    ] {
       workspaceNotifications.addObserver(
         self, selector: #selector(workspaceDidResume(_:)), name: name, object: nil)
     }
   }
 
   deinit {
+    pendingRefresh?.cancel()
     workspaceNotifications.removeObserver(self)
     removeRegistrations()
   }
 
   @objc private func workspaceDidResume(_ notification: Notification) {
-    performSelector(onMainThread: #selector(refreshRegistrations), with: nil, waitUntilDone: false)
+    performSelector(onMainThread: #selector(scheduleRefresh), with: nil, waitUntilDone: false)
+  }
+
+  // Display, wake and unlock notifications often arrive in a burst. Keep working keys
+  // active while WindowServer settles, then rebind even if Carbon retained stale handles.
+  @objc private func scheduleRefresh() {
+    pendingRefresh?.cancel()
+    let work = DispatchWorkItem { [weak self] in self?.refreshRegistrations() }
+    pendingRefresh = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work)
   }
 
   @objc private func refreshRegistrations() {
     removeRegistrations()
+    retryIndex = 0
+    installMissingRegistrations()
+  }
+
+  private func installMissingRegistrations() {
+    if eventHandler == nil { installHandler() }
+    if eventHandler != nil {
+      for registration in registrations where hotKeys[registration.id] == nil {
+        register(registration)
+      }
+    }
+    guard hotKeys.count < registrations.count, retryIndex < retryDelays.count else { return }
+    let work = DispatchWorkItem { [weak self] in self?.installMissingRegistrations() }
+    pendingRefresh = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + retryDelays[retryIndex], execute: work)
+    retryIndex += 1
+  }
+
+  private func installHandler() {
     var eventType = EventTypeSpec(
       eventClass: OSType(kEventClassKeyboard),
       eventKind: UInt32(kEventHotKeyPressed))
@@ -74,13 +109,10 @@ final class GlobalHotKeyController: NSObject {
       logger.error("Could not install the shortcut event handler (OSStatus \(status)).")
       return
     }
-    for registration in registrations {
-      register(registration)
-    }
   }
 
   private func removeRegistrations() {
-    for hotKey in hotKeys { UnregisterEventHotKey(hotKey) }
+    for hotKey in hotKeys.values { UnregisterEventHotKey(hotKey) }
     hotKeys.removeAll()
     if let eventHandler { RemoveEventHandler(eventHandler) }
     eventHandler = nil
@@ -103,7 +135,7 @@ final class GlobalHotKeyController: NSObject {
       0,
       &reference)
     if status == noErr, let reference {
-      hotKeys.append(reference)
+      hotKeys[registration.id] = reference
     } else {
       logger.error("Could not register shortcut \(registration.id) (OSStatus \(status)).")
     }

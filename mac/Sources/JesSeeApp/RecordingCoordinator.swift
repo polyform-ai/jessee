@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import Accelerate
 import CoreVideo
@@ -12,6 +13,7 @@ final class RecordingCoordinator: NSObject, ObservableObject {
     var markups: [RecordingMarkupStroke]
     var geometry: [RecordingFrameGeometry]
     var sourceURL: String?
+    var pageChanges: [PageChange]
   }
 
   struct ScreenshotResult {
@@ -74,6 +76,9 @@ final class RecordingCoordinator: NSObject, ObservableObject {
   private var pendingBrowserApplication: BrowserApplicationContext?
   private var pendingScreenshotSourceURL: String?
   private var recordingSourceURL: String?
+  private var pageChanges: [PageChange] = []
+  private var pageMonitor: Task<Void, Never>?
+  private var screenshotProcess: Process?
 
   init(
     selectionTimeout: Duration = .seconds(90),
@@ -101,6 +106,22 @@ final class RecordingCoordinator: NSObject, ObservableObject {
     self.presentPicker = presentPicker
     self.dismissPicker = dismissPicker
     super.init()
+    NSWorkspace.shared.notificationCenter.addObserver(
+      self, selector: #selector(prepareForSleep), name: NSWorkspace.willSleepNotification, object: nil)
+  }
+
+  @objc func prepareForSleep() {
+    switch state {
+    case .choosingRecording, .startingRecording:
+      cancelRecordingSetup()
+    case .choosingScreenshot:
+      if let process = screenshotProcess, process.isRunning { process.terminate() }
+      screenshotProcess = nil
+      pendingScreenshotSourceURL = nil
+      pendingBrowserApplication = nil
+      state = .idle
+    default: break
+    }
   }
 
   func chooseWhatToRecord() {
@@ -144,7 +165,9 @@ final class RecordingCoordinator: NSObject, ObservableObject {
       BrowserURLReader.currentPage(for: $0)?.url
     }
     state = .choosingScreenshot
-    Task { await captureInteractiveScreenshot() }
+    let process = Process()
+    screenshotProcess = process
+    captureInteractiveScreenshot(process)
   }
 
   func stop() {
@@ -153,6 +176,7 @@ final class RecordingCoordinator: NSObject, ObservableObject {
 
   private func stop(notifyUser: Bool) {
     guard state == .recording, let stream else { return }
+    pageMonitor?.cancel()
     state = .stopping
     overlay.setStopping()
     if notifyUser { onStopRequested?() }
@@ -210,7 +234,24 @@ final class RecordingCoordinator: NSObject, ObservableObject {
     }
     activeInputID = input.id
     audio.activeInputName = input.name
-    recordingSourceURL = selectedSourceURL(for: filter)
+    let browser = pendingBrowserApplication
+    let startingPage = browser.flatMap { selectedSourceURL(for: filter, application: $0) }
+    recordingSourceURL = startingPage
+    pendingBrowserApplication = nil
+    if #available(macOS 15.2, *), let browser {
+      pageChanges = [PageChange(seconds: 0, url: startingPage)]
+      pageMonitor = Task { [weak self] in
+        while !Task.isCancelled {
+          do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+          guard let self else { return }
+          guard let start = self.startedAt, self.state == .recording else { continue }
+          let url = BrowserURLReader.frontmostSupportedBrowser() == browser
+            ? self.selectedSourceURL(for: filter, application: browser) : nil
+          guard self.pageChanges.last?.url != url else { continue }
+          self.pageChanges.append(PageChange(seconds: max(0, Date().timeIntervalSince(start)), url: url))
+        }
+      }
+    }
     recordingContentRect = filter.contentRect
     if #available(macOS 15.2, *) {
       recordingDisplayID = filter.includedDisplays.first?.displayID
@@ -327,6 +368,7 @@ final class RecordingCoordinator: NSObject, ObservableObject {
     let markups = overlay.finish()
     let sourceURL = recordingSourceURL
     let geometry = recordingGeometry
+    let pages = pageChanges
     stopAudioMonitor()
     recordingAttempt = nil
     timeoutTask?.cancel()
@@ -346,7 +388,7 @@ final class RecordingCoordinator: NSObject, ObservableObject {
       if let finishedURL { try? FileManager.default.removeItem(at: finishedURL) }
       chooseWhatToRecord()
     } else if let finishedURL {
-      onFinished?(Result(url: finishedURL, markups: markups, geometry: geometry, sourceURL: sourceURL))
+      onFinished?(Result(url: finishedURL, markups: markups, geometry: geometry, sourceURL: sourceURL, pageChanges: pages))
     }
   }
 
@@ -422,6 +464,9 @@ final class RecordingCoordinator: NSObject, ObservableObject {
   }
 
   private func stopAudioMonitor() {
+    pageMonitor?.cancel()
+    pageMonitor = nil
+    pageChanges = []
     audioMonitorTask?.cancel()
     audioMonitorTask = nil
     audio.warning = nil
@@ -434,61 +479,53 @@ final class RecordingCoordinator: NSObject, ObservableObject {
     captureStartedAt = nil
   }
 
-  private func captureInteractiveScreenshot() async {
+  private func captureInteractiveScreenshot(_ process: Process) {
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("JesSee-Screenshot-\(UUID().uuidString).png")
-    do {
-      _ = try await Self.runSystemScreenshotCapture(at: url)
-      guard FileManager.default.fileExists(atPath: url.path) else {
-        pendingBrowserApplication = nil
-        pendingScreenshotSourceURL = nil
-        state = .idle
-        return
+    process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    process.arguments = ["-i", "-Jselection", "-t", "png", url.path]
+    process.terminationHandler = { [weak self] finished in
+      Task { @MainActor in
+        guard let self, self.screenshotProcess === finished else {
+          try? FileManager.default.removeItem(at: url)
+          return
+        }
+        let sourceURL = self.pendingScreenshotSourceURL
+        self.screenshotProcess = nil
+        self.pendingBrowserApplication = nil
+        self.pendingScreenshotSourceURL = nil
+        self.state = .idle
+        if FileManager.default.fileExists(atPath: url.path) {
+          self.onScreenshotCaptured?(ScreenshotResult(url: url, sourceURL: sourceURL))
+        }
       }
-      let sourceURL = pendingScreenshotSourceURL
-      pendingBrowserApplication = nil
-      pendingScreenshotSourceURL = nil
-      state = .idle
-      onScreenshotCaptured?(ScreenshotResult(url: url, sourceURL: sourceURL))
-    } catch {
+    }
+    do { try process.run() } catch {
+      screenshotProcess = nil
       try? FileManager.default.removeItem(at: url)
       finishWithError(error.localizedDescription)
     }
   }
 
-  private nonisolated static func runSystemScreenshotCapture(at url: URL) async throws -> Int32 {
-    try await Task.detached(priority: .userInitiated) {
-      let process = Process()
-      process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-      process.arguments = ["-i", "-Jselection", "-t", "png", url.path]
-      try process.run()
-      process.waitUntilExit()
-      return process.terminationStatus
-    }.value
-  }
-
-  private func selectedSourceURL(for filter: SCContentFilter) -> String? {
-    defer { pendingBrowserApplication = nil }
+  private func selectedSourceURL(
+    for filter: SCContentFilter, application: BrowserApplicationContext
+  ) -> String? {
     guard #available(macOS 15.2, *),
-      let application = pendingBrowserApplication,
       let context = BrowserURLReader.currentPage(for: application)
     else { return nil }
-    if !filter.includedWindows.isEmpty {
+    if filter.style == .window {
       guard let windowID = context.windowID else { return nil }
-      return filter.includedWindows.contains(where: { $0.windowID == windowID })
-        ? context.url : nil
+      return filter.includedWindows.contains(where: { $0.windowID == windowID }) ? context.url : nil
     }
-    if filter.includedApplications.contains(where: {
-      $0.processID == context.application.processIdentifier
-    }) {
-      return context.url
-    }
+    if !filter.includedApplications.isEmpty,
+      !filter.includedApplications.contains(where: { $0.processID == application.processIdentifier })
+    { return nil }
     if let displayID = context.displayID,
       filter.includedDisplays.contains(where: { $0.displayID == displayID })
     {
       return context.url
     }
-    return nil
+    return filter.includedDisplays.isEmpty && !filter.includedApplications.isEmpty ? context.url : nil
   }
 }
 

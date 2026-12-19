@@ -18,12 +18,14 @@ Use it for:
 - A guided choice between Polyform Covered and Bring Your Own Key, plus output folder and microphone access
 - Menu-bar recording for any selected window, app, or display
 - Mac-style screenshot capture: drag to select an area or press Space for a window; when signed in with Polyform, JesSee uploads it, copies its public URL, and opens the Library with clear Screenshot URL and PDF choices
-- Automatic source webpage URLs for recordings started from supported browsers on macOS 15.2+
+- On macOS 15.2+, recordings started from a supported browser track page changes for the selected window, app or display. Each image can link to its page in Read mode, HTML and PDF. Check or remove the address in the image picker before sharing, especially if the URL contains private parameters.
 - A live timer, microphone meter, drawing and highlighting controls
 - One global `⌥⇧S` shortcut to start or stop and process a recording
 - Select your microphone before recording or switch it from the floating controls; silence and disconnected inputs show a warning.
 - Silent audio tracks are kept in the Library with a clear error instead of generating a guessed story.
-- Import File turns videos into stories and, when signed in with Polyform, uploads other files and copies a one-time download link
+- Import File turns videos into stories. Other files upload with Polyform and copy a one-time download link.
+- In Finder, right-click a single file and choose Services → Upload with Jessee. This uploads the original file, including videos. Install and launch the app first. If hidden, enable the service in System Settings → Keyboard → Keyboard Shortcuts → Services.
+- Successful uploads keep a local copy and the original one-time link in the Library. Copying a used link does not renew it. Choose Create a new link to upload the saved copy again.
 - Background transcription and AI-chosen document structure with timestamp-aligned screenshots
 - A local library with processing state, retry, replay, and editable history
 - A Tiptap-based visual editor for headings, paragraphs, lists, callouts, image choice, and image markup

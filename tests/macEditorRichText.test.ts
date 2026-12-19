@@ -210,3 +210,18 @@ test("a crop clips and translates annotations, including partial redactions", as
   assert.deepEqual(annotationsInsideCrop(annotations, region),
     [{ id: "edge", kind: "redaction", x: 0, y: 0.25, width: 0.5, height: 0.5 }]);
 });
+
+test("page links follow images and changing either URL invalidates the PDF", () => {
+  const first = { filename: "first.jpg", annotations: [], sourceURL: "https://example.com/orders" };
+  const next = { filename: "crop.jpg", annotations: [], sourceURL: "https://example.com/cart" };
+  assert.deepEqual(sectionImages(imageFields([next, first])), [next, first]);
+  assert.deepEqual(sectionImages(imageFields([next])), [next]);
+  const state = (images: typeof first[]) => serializedPDFPublicationState(pdfPublicationState({
+    title: "Shopping", summary: "", keyPoints: [], steps: [
+      { title: "Cart", narrative: "Details", ...imageFields(images) }
+    ]
+  }));
+  const saved = state([first, next]);
+  assert.notEqual(saved, state([{ ...first, sourceURL: next.sourceURL }, next]));
+  assert.notEqual(saved, state([first, { ...next, sourceURL: first.sourceURL }]));
+});

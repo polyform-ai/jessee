@@ -15,6 +15,7 @@ struct BrowserPageContext: Equatable, Sendable {
 
 @MainActor
 enum BrowserURLReader {
+  private static var scripts: [String: NSAppleScript] = [:]
   private static let safariBundleIdentifiers: Set<String> = [
     "com.apple.Safari",
     "com.apple.SafariTechnologyPreview",
@@ -53,11 +54,14 @@ enum BrowserURLReader {
       let scriptSource = script(for: expectedApplication.bundleIdentifier)
     else { return nil }
 
+    let id = expectedApplication.bundleIdentifier
+    if scripts[id] == nil {
+      scripts[id] = NSAppleScript(source: "with timeout of 1 second\n" + scriptSource + "\nend timeout")
+    }
     var scriptError: NSDictionary?
     guard
-      let rawValue = NSAppleScript(source: scriptSource)?
-        .executeAndReturnError(&scriptError).stringValue,
-      let normalizedURL = PolyformClient.normalizedWebURL(rawValue)
+      let rawValue = scripts[id]?.executeAndReturnError(&scriptError).stringValue,
+      let normalizedURL = PageChange.webAddress(rawValue)
     else { return nil }
     let window = frontmostWindow(for: application.processIdentifier)
     return BrowserPageContext(

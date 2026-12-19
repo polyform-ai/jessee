@@ -147,6 +147,7 @@ public struct CaptureProcessor: Sendable {
       story = audited
       record.imageFilenames = frames.map(\.filename)
       record.imageTimes = Dictionary(uniqueKeysWithValues: frames.map { ($0.filename, $0.seconds) })
+      record.attachPageURLs(to: &story)
       if let capturedSourceURL = PolyformClient.normalizedWebURL(record.sourceURL) {
         story.sourceURL = capturedSourceURL
       }

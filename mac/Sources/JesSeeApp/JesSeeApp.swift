@@ -3,7 +3,8 @@ import SwiftUI
 
 @main
 struct JesSeeMacApp: App {
-  @StateObject private var store = AppStore()
+  @NSApplicationDelegateAdaptor(JesSeeDelegate.self) private var delegate
+  private var store: AppStore { delegate.store }
   private let softwareUpdates = SoftwareUpdateController.shared
 
   var body: some Scene {
@@ -86,4 +87,31 @@ private struct RecorderMenuIcon: View {
     }
   }
 
+}
+
+@MainActor
+final class JesSeeDelegate: NSObject, NSApplicationDelegate {
+  let store = AppStore()
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    NSApp.servicesProvider = self
+  }
+
+  static func selectedFile(on pasteboard: NSPasteboard) -> URL? {
+    guard let files = pasteboard.readObjects(
+      forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+      files.count == 1, let file = files.first, file.isFileURL
+    else { return nil }
+    return file
+  }
+
+  @objc func uploadWithJessee(
+    _ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>
+  ) {
+    guard let file = Self.selectedFile(on: pasteboard) else {
+      error.pointee = "Select one file to upload."
+      return
+    }
+    store.handleFile(file, uploadOnly: true)
+  }
 }
