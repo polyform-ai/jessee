@@ -74,3 +74,17 @@ import JesSeeCore
   queue.end(next)
   #expect(queue.items.isEmpty)
 }
+
+@Test func uploadFeedbackWaitsForCaptureBeforeStartingItsDisplayInterval() {
+  for phase in [ActivityPhase.copied, .uploadIssue] {
+    var queue = ActivityQueue()
+    let result = queue.begin("File", phase: phase)
+    #expect(queue.visibleItem(hiddenForCapture: true) == nil)
+    let recording = queue.begin("Recording", phase: .saving)
+    #expect(queue.visibleItem(hiddenForCapture: false)?.id == result)
+    #expect(queue.visibleItem(hiddenForCapture: true) == nil)
+    #expect(queue.visibleItem(hiddenForCapture: false)?.id == result)
+    queue.end(result)
+    #expect(queue.visibleItem(hiddenForCapture: false)?.id == recording)
+  }
+}

@@ -54,6 +54,12 @@ struct ActivityQueue {
   }
   private(set) var items: [Item] = []
 
+  func visibleItem(hiddenForCapture: Bool) -> Item? {
+    guard !hiddenForCapture else { return nil }
+    // A recording may start processing while a copy confirmation is waiting.
+    return items.last(where: { $0.phase.isFeedback }) ?? items.last
+  }
+
   mutating func begin(_ title: String, phase: ActivityPhase) -> UUID {
     // A newer result supersedes the previous one, even if its timer is still running.
     if phase.isFeedback { items.removeAll { $0.phase.isFeedback } }
@@ -147,14 +153,32 @@ private struct ActivityBanner: View {
 final class ActivityBannerController {
   private var queue = ActivityQueue()
   private var panel: NSPanel?
+  private var expiration: Task<Void, Never>?
+  private var expiringID: UUID?
+  private var pendingSoundID: UUID?
   var hiddenForCapture = false { didSet { render() } }
 
   func showUploadResult(_ detail: String, success: Bool, sound: Bool = false) {
-    let id = begin(detail, phase: success ? .copied : .uploadIssue)
-    if sound { NSSound(named: "Glass")?.play() }
-    Task { [weak self] in
-      try? await Task.sleep(for: .seconds(success ? 4 : 6))
-      self?.end(id)
+    let id = queue.begin(detail, phase: success ? .copied : .uploadIssue)
+    pendingSoundID = sound ? id : nil
+    render()
+  }
+
+  // Only count time on screen. A capture can hide an already visible result, too.
+  private func scheduleExpiration(for item: ActivityQueue.Item?) {
+    let feedback = item.flatMap { $0.phase.isFeedback ? $0 : nil }
+    guard feedback?.id != expiringID else { return }
+    expiration?.cancel()
+    expiringID = feedback?.id
+    guard let feedback else { return }
+    if pendingSoundID == feedback.id {
+      pendingSoundID = nil
+      NSSound(named: "Glass")?.play()
+    }
+    expiration = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(feedback.phase == .copied ? 4 : 6)) }
+      catch { return }
+      self?.end(feedback.id)
     }
   }
 
@@ -178,14 +202,16 @@ final class ActivityBannerController {
   func clearVideos() { queue.clearVideos(); render() }
 
   private func render() {
-    guard !hiddenForCapture, let item = queue.items.last,
+    guard let item = queue.visibleItem(hiddenForCapture: hiddenForCapture),
       let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
         ?? NSScreen.main ?? NSScreen.screens.first
     else {
+      scheduleExpiration(for: nil)
       panel?.orderOut(nil)
       panel = nil
       return
     }
+    defer { scheduleExpiration(for: item) }
     let banner = ActivityBanner(item: item, count: queue.items.count) { [weak self] in
       self?.end(item.id)
     }
