@@ -32,13 +32,14 @@ const rows = [
   ['upload','December orders.csv','File upload','1h ago','file'],
   ['doc','Pricing proposal.pdf','Uploaded PDF','Yesterday','file']
 ];
+const recentItems = rows.map(([i,title,type,time,view])=>`<button class="item" data-view="${view}"><i>${icon(i)}</i><span>${title}<small>${type} · ${time}</small></span><b>···</b><strong>${icon(view==='guide'?'doc':'link')} ↗</strong></button>`).join('');
 const home = `<div class="popover">
   <div class="apphead">${logo} JesSee <button data-view="guide" aria-label="Open sample guide">${icon('book')}</button><button data-view="settings" aria-label="Preview settings">${icon('gear')}</button></div>
   <button class="start" data-view="record">${icon('record')} Start recording <kbd>⌥⇧S</kbd></button>
   <button class="capture" data-view="screenshot">${icon('camera')} Screenshot <kbd>⌥⇧C</kbd></button>
   <button class="mic" data-view="settings">${icon('mic')} MacBook Pro Microphone ⌄</button>
   <div class="history">Recent <button data-view="library">View Library ↗</button></div>
-  ${rows.map(([i,title,type,time,view])=>`<button class="item" data-view="${view}"><i>${icon(i)}</i><span>${title}<small>${type} · ${time}</small></span><b>···</b><strong>${icon(view==='guide'?'doc':'link')} ↗</strong></button>`).join('')}
+  ${recentItems}
 </div>`;
 const back = '<button class="back" data-view="home">‹ Menu</button>';
 const panel = el('#panel');
@@ -71,7 +72,7 @@ function view(name){
     hint='Simulated upload · No files leave your device';
     timer=setTimeout(()=>view('home'),3600);
   } else if(name==='library'){
-    html=`<div class="mock">${back}<h3>Library</h3>${home.slice(home.indexOf('<button class="item"'))}`;
+    html=`<div class="mock">${back}<h3>Library</h3>${recentItems}</div>`;
     hint='Choose a recent item to preview it';
   } else if(name==='settings'){
     html=`<div class="mock">${back}<h3>Sharing</h3><div class="pref">Finder extension <b>Enabled</b></div><label class="pref">Notify when a link is copied<input type="checkbox" checked></label><label class="pref">Play a sound<input type="checkbox"></label><p>Right-click a file in Finder to copy a one-time download link.</p></div>`;
@@ -93,22 +94,50 @@ const examples=[
   ['Weekly sales review','Check the revenue trend','Open Store revenue and select the last 30 days.','Compare this month with the previous period. Flag any unexpected drops in the weekly update.'],
   ['Remember the date range','Keep the filter in the URL','Add the selected date range to the dashboard URL.','A teammate opening the link should see the same chart. Test refresh, back navigation and shared links.']
 ];
+const drafts = examples.map(([title,step,action,result])=>({title,step,action,result,marked:true}));
+let reading = false;
+function setMode(read){
+  reading = read;
+  el('.editor').classList.toggle('reading',read);
+  el('#read').setAttribute('aria-pressed',String(read));
+  el('#edit').setAttribute('aria-pressed',String(!read));
+  el('.editor-outer>small').textContent=read
+    ? 'Reader view · Select Edit to change the sample'
+    : 'Sample guide · Try editing the text or toggling the markup';
+  document.querySelectorAll('#sample [data-field]').forEach(node=>{
+    node.contentEditable=read?'false':'plaintext-only';
+    node.spellcheck=false;
+  });
+}
 function sample(index){
-  const [title,step,action,result]=examples[index];
+  const draft=drafts[index];
   document.querySelectorAll('[data-example]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.example)===index)));
-  el('#sample').innerHTML=`<h3>${title}</h3><strong>1. ${step}</strong><p>${action}</p><div class="examplechart" tabindex="0">${chart}<div class="toolbar">${icon('pen')} Edit ${icon('link')} ↑ ↓</div></div><span class="source">↗ demo.example / reports / revenue</span><p>${result}</p>`;
+  el('#sample').innerHTML=`<h3 data-field="title"></h3><strong>1. ${draft.step}</strong>
+    <p data-field="action"></p><div class="examplechart">${chart}
+    <button class="toolbar" aria-label="Toggle chart markup">${icon('pen')} Markup</button></div>
+    <span class="source">↗ demo.example / reports / revenue</span><p data-field="result"></p>`;
+  document.querySelectorAll('#sample [data-field]').forEach(node=>{
+    const key=node.dataset.field;
+    node.textContent=draft[key];
+    node.oninput=()=>{draft[key]=node.innerText;};
+  });
+  const draw=()=>{
+    el('.examplechart').classList.toggle('marked',draft.marked);
+    el('.toolbar').setAttribute('aria-pressed',String(draft.marked));
+  };
+  el('.toolbar').onclick=()=>{draft.marked=!draft.marked;draw();};
+  draw();
+  setMode(reading);
 }
 el('.examples').addEventListener('click',e=>{
   const choice=e.target.closest('button');if(choice)sample(Number(choice.dataset.example));
 });
 sample(0);
-el('#read').onclick=()=>{
-  const reading=el('.editor').classList.toggle('reading');
-  el('#read').textContent=reading?'Edit':'Read';
-  el('.chrome span').textContent=reading?'Read':'Edit';
-};
+el('#read').onclick=()=>setMode(true);
+el('#edit').onclick=()=>setMode(false);
 el('#upload').onclick=()=>{
   const success=el('.success');
+  if(!success.hidden)return;
   success.hidden=false;
   success.innerHTML=mockToast('Uploading file…','Proposal.pdf');
   setTimeout(()=>{success.innerHTML=mockToast('Link copied to clipboard','One-time download link · Demo')},850);
