@@ -119,6 +119,11 @@ private struct HomeView: View {
 }
 
 private struct StartCard: View {
+  @Environment(\.colorScheme) private var colorScheme
+  private var secondaryFill: Color {
+    colorScheme == .dark ? Color(white: 0.21) : Color(nsColor: .controlBackgroundColor)
+  }
+
   @ObservedObject var store: AppStore
 
   var body: some View {
@@ -158,11 +163,12 @@ private struct StartCard: View {
         Spacer()
         Text(shortcut).font(.system(size: 11, weight: .medium)).tracking(1)
           .padding(.horizontal, 7).padding(.vertical, 3)
-          .background(Color.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 5))
+          .background((primary ? Color.black : Color.primary).opacity(primary ? 0.16 : 0.08),
+            in: RoundedRectangle(cornerRadius: 5))
       }
       .padding(.horizontal, 14).frame(height: primary ? 46 : 34)
       .foregroundStyle(primary ? Color.white : Color.primary)
-      .background((primary ? accent : Color(nsColor: .controlBackgroundColor)).gradient,
+      .background(primary ? accent : secondaryFill,
         in: RoundedRectangle(cornerRadius: 11))
       .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.primary.opacity(0.08)))
       .contentShape(Rectangle())
@@ -1263,13 +1269,17 @@ struct SettingsView: View {
         }
       }
       Section("Finder") {
-        LabeledContent("Upload with JesSee", value: finderEnabled ? "Enabled" : "Services only")
-        Text("Right-click a file to copy a one-time download link. You can also use Services → Upload with JesSee.")
+        LabeledContent("Upload with JesSee", value: finderEnabled ? "Enabled" : "Extension off")
+        Text(finderEnabled
+          ? "Right-click a file and choose Upload with JesSee to copy a one-time download link."
+          : "Turn on JesSee in Extensions to see its icon in Finder. The Services menu uses a text-only shortcut.")
           .font(.caption).foregroundStyle(.secondary)
-        Button("Manage Finder extension…") { FIFinderSyncController.showExtensionManagementInterface() }
+        Button(finderEnabled ? "Manage Finder extension…" : "Set up Finder extension…") { FIFinderSyncController.showExtensionManagementInterface() }
       }
       Section("File uploads") {
-        Toggle("Notify when a link is copied", isOn: $notifyLinkCopied)
+        Toggle("Show a banner when a link is copied", isOn: $notifyLinkCopied)
+        Button("Preview banner") { store.showCopyBanner("Preview · Example.pdf") }
+          .disabled(!notifyLinkCopied)
         Toggle("Play a sound", isOn: $uploadSound).disabled(!notifyLinkCopied)
       }
   }

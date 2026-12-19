@@ -50,3 +50,27 @@ import JesSeeCore
   #expect(try await workspace.load().isEmpty)
   #expect(try Data(contentsOf: source) == Data("original".utf8))
 }
+
+@Test func copyFeedbackOutlivesUploadAndRestoresVideoProgress() {
+  var queue = ActivityQueue()
+  let video = queue.begin("Recording", phase: .audio)
+  let upload = queue.begin("Proposal.pdf", phase: .upload)
+  let confirmation = queue.begin("Proposal.pdf", phase: .copied)
+  queue.end(upload)
+  queue.update(video, phase: .images)
+  #expect(queue.items.last?.phase == .copied)
+  #expect(queue.items.last?.phase.step == nil)
+  queue.end(confirmation)
+  #expect(queue.items.last?.phase == .images)
+}
+
+@Test func expiredOrDismissedFeedbackCannotHideANewerResult() {
+  var queue = ActivityQueue()
+  let first = queue.begin("First.pdf", phase: .copied)
+  let next = queue.begin("Could not copy the link.", phase: .uploadIssue)
+  queue.clearVideos()
+  queue.end(first)
+  #expect(queue.items.map(\.id) == [next])
+  queue.end(next)
+  #expect(queue.items.isEmpty)
+}
