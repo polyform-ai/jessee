@@ -24,7 +24,7 @@ Use it for:
 - Select your microphone before recording or switch it from the floating controls; silence and disconnected inputs show a warning.
 - Silent audio tracks are kept in the Library with a clear error instead of generating a guessed story.
 - Use the Library toolbar to import a file. Import File turns videos into stories. Other files upload with Polyform and copy a one-time download link.
-- In Settings → Sharing, use Manage Finder extension to enable the optional Finder menu icon. Right-click a single file and choose Upload with JesSee, or use Services → Upload with JesSee. This uploads the original file, including videos. Install and launch the app first. If hidden, enable the service in System Settings → Keyboard → Keyboard Shortcuts → Services.
+- In Settings → Sharing, enable the Finder extension. Right-click one file and choose **Upload with JesSee**. JesSee uploads the original file, including videos, then copies a one-time link. **Services → Copy One-Time Link via JesSee** is a separate fallback. Sign in with Polyform first.
 - Successful uploads keep a local copy and the original one-time link in the Library by default. Change this in Settings → General. The floating progress banner can be dismissed without interrupting an upload or story. Settings → Sharing controls clipboard confirmations and sound. Copying a used link does not renew it. Choose Create a new link to upload the saved copy again.
 - Background transcription and AI-chosen document structure with timestamp-aligned screenshots
 - A local library with processing state, retry, replay, and editable history

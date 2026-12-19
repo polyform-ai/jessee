@@ -461,15 +461,9 @@ final class AppStore: ObservableObject {
             replace(record, from: workspace)
             if !uploadOnly, isCurrentWorkspace(workspace) { selectedCaptureID = record.id }
           }
-          guard copyToPasteboard(result.link.absoluteString) else {
-            showUploadIssue("Upload finished but the clipboard was unavailable.")
-            return
-          }
-          if saveToLibrary && result.record == nil {
-            showUploadIssue("Link copied, but JesSee could not save this upload to the Library.")
-            return
-          }
-          confirmUpload(url.lastPathComponent)
+          show(Self.finishUpload(
+            result.link.absoluteString, name: url.lastPathComponent,
+            historyFailed: saveToLibrary && result.record == nil, activities: activities))
         } catch {
           showUploadIssue(error.localizedDescription)
         }
@@ -481,27 +475,43 @@ final class AppStore: ObservableObject {
 
   func copyUploadLink(_ record: CaptureRecord) {
     guard let link = record.singleUseURL else { return }
-    guard copyToPasteboard(link) else {
-      showUploadIssue("Could not write to the clipboard.")
-      return
-    }
-    confirmUpload(record.title)
+    show(Self.finishUpload(link, name: record.title, activities: activities))
   }
 
-  private func showUploadIssue(_ message: String) {
+  func showUploadIssue(_ message: String) {
     show(.error(message))
     activities.showUploadResult(message, success: false)
   }
 
-  private func confirmUpload(_ name: String) {
-    show(.success("One-time link copied to clipboard."))
-    showCopyBanner(name)
+  static func finishUpload(
+    _ link: String, name: String, historyFailed: Bool = false,
+    activities: ActivityBannerController, pasteboard: NSPasteboard = .general,
+    preferences: UserDefaults = .standard
+  ) -> Notice {
+    pasteboard.clearContents()
+    let issue: String
+    if !pasteboard.setString(link, forType: .string) {
+      issue = "Could not write the link to the clipboard."
+    } else if historyFailed {
+      issue = "Link copied, but JesSee could not save this upload to the Library."
+    } else {
+      showCopyBanner(name, activities: activities, preferences: preferences)
+      return .success("One-time link copied to clipboard.")
+    }
+    activities.showUploadResult(issue, success: false)
+    return .error(issue)
   }
 
   func showCopyBanner(_ name: String) {
-    guard UserDefaults.standard.object(forKey: "notifyLinkCopied") as? Bool ?? true else { return }
+    Self.showCopyBanner(name, activities: activities, preferences: .standard)
+  }
+
+  private static func showCopyBanner(
+    _ name: String, activities: ActivityBannerController, preferences: UserDefaults
+  ) {
+    guard preferences.object(forKey: "notifyLinkCopied") as? Bool ?? true else { return }
     activities.showUploadResult(
-      name, success: true, sound: UserDefaults.standard.bool(forKey: "uploadSound"))
+      name, success: true, sound: preferences.bool(forKey: "uploadSound"))
   }
 
   func startRecording() {

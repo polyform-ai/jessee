@@ -101,8 +101,25 @@ private struct RecorderMenuIcon: View {
 final class JesSeeDelegate: NSObject, NSApplicationDelegate {
   let store = AppStore()
 
+  private var finderInbox: FinderUploadInbox?
+
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.servicesProvider = self
+    // Refresh stale service registrations after Sparkle replaces an older build.
+    let defaults = UserDefaults.standard
+    let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+    if let build, defaults.string(forKey: "servicesBuild") != build {
+      NSUpdateDynamicServices()
+      defaults.set(build, forKey: "servicesBuild")
+    }
+
+    guard let group = FileManager.default.containerURL(
+      forSecurityApplicationGroupIdentifier: FinderUploadInbox.group) else { return }
+    finderInbox = FinderUploadInbox(
+      groupURL: group, host: Bundle.main.bundleURL,
+      receive: { [weak self] file in self?.store.handleFile(file, uploadOnly: true) },
+      failed: { [weak self] reason in self?.store.showUploadIssue(reason) })
+    finderInbox?.start()
   }
 
   static func selectedFile(on pasteboard: NSPasteboard) -> URL? {
@@ -117,6 +134,7 @@ final class JesSeeDelegate: NSObject, NSApplicationDelegate {
     _ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>
   ) {
     guard let file = Self.selectedFile(on: pasteboard) else {
+      store.showUploadIssue("Select one file to upload.")
       error.pointee = "Select one file to upload."
       return
     }
