@@ -117,6 +117,7 @@ finder="$app_dir/Contents/PlugIns/JesSeeFinder.appex/Contents"
 mkdir -p "$finder/MacOS" "$finder/Resources"
 cp "$repo_dir/mac/Finder/Info.plist" "$finder/Info.plist"
 cp "$app_dir/Contents/Resources/JesSee.icns" "$finder/Resources/"
+cp "$assets/mac-icon-16@2x.png" "$finder/Resources/JesSeeMenu.png"
 for key in CFBundleVersion CFBundleShortVersionString; do
   version=$(plutil -extract "$key" raw "$app_dir/Contents/Info.plist")
   plutil -insert "$key" -string "$version" "$finder/Info.plist"

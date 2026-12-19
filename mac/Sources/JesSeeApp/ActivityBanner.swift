@@ -4,6 +4,9 @@ import SwiftUI
 
 enum ActivityPhase: Equatable {
   case upload, saving, audio, transcription, images, story, retry
+  case copied, uploadIssue
+
+  var isFeedback: Bool { self == .copied || self == .uploadIssue }
 
   init?(_ record: CaptureRecord) {
     guard record.source.isVideo, record.stage != .ready, record.stage != .failed else { return nil }
@@ -21,6 +24,8 @@ enum ActivityPhase: Equatable {
   var label: String {
     switch self {
     case .upload: "Uploading file…"
+    case .copied: "Link copied to clipboard"
+    case .uploadIssue: "Upload needs attention"
     case .saving: "Saving video…"
     case .audio: "Preparing audio"
     case .transcription: "Transcribing video"
@@ -49,7 +54,15 @@ struct ActivityQueue {
   }
   private(set) var items: [Item] = []
 
+  func visibleItem(hiddenForCapture: Bool) -> Item? {
+    guard !hiddenForCapture else { return nil }
+    // A recording may start processing while a copy confirmation is waiting.
+    return items.last(where: { $0.phase.isFeedback }) ?? items.last
+  }
+
   mutating func begin(_ title: String, phase: ActivityPhase) -> UUID {
+    // A newer result supersedes the previous one, even if its timer is still running.
+    if phase.isFeedback { items.removeAll { $0.phase.isFeedback } }
     let item = Item(title: title, phase: phase)
     items.append(item)
     return item.id
@@ -61,7 +74,7 @@ struct ActivityQueue {
   }
 
   mutating func end(_ id: UUID) { items.removeAll { $0.id == id } }
-  mutating func clearVideos() { items.removeAll { $0.phase != .upload } }
+  mutating func clearVideos() { items.removeAll { $0.phase != .upload && !$0.phase.isFeedback } }
 }
 
 struct ActivityProgress: View {
@@ -106,6 +119,11 @@ private struct ActivityBanner: View {
         .resizable().frame(width: 40, height: 40)
       VStack(alignment: .leading, spacing: 5) {
         HStack {
+          if item.phase == .copied {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+          } else if item.phase == .uploadIssue {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+          }
           Text(item.phase.label).font(.headline)
           Spacer()
           if let step = item.phase.step {
@@ -113,13 +131,15 @@ private struct ActivityBanner: View {
           }
           Button(action: dismiss) { Image(systemName: "xmark.circle.fill") }
             .buttonStyle(.plain).foregroundStyle(.secondary)
-            .help("Hide progress and keep working").accessibilityLabel("Hide progress")
+            .help(item.phase.isFeedback ? "Dismiss" : "Hide progress and keep working")
+            .accessibilityLabel(item.phase.isFeedback ? "Dismiss" : "Hide progress")
         }
         HStack {
-          Text(item.title).lineLimit(1).truncationMode(.middle)
-          if count > 1 { Text("+\(count - 1) more").fixedSize() }
+          Text(item.title).lineLimit(item.phase == .uploadIssue ? 2 : 1)
+            .truncationMode(item.phase == .uploadIssue ? .tail : .middle)
+          if count > 1 && !item.phase.isFeedback { Text("+\(count - 1) more").fixedSize() }
         }.font(.callout).foregroundStyle(.secondary)
-        ActivityProgress(phase: item.phase).id(item.phase)
+        if !item.phase.isFeedback { ActivityProgress(phase: item.phase).id(item.phase) }
       }
     }
     .padding(14)
@@ -133,7 +153,34 @@ private struct ActivityBanner: View {
 final class ActivityBannerController {
   private var queue = ActivityQueue()
   private var panel: NSPanel?
+  private var expiration: Task<Void, Never>?
+  private var expiringID: UUID?
+  private var pendingSoundID: UUID?
   var hiddenForCapture = false { didSet { render() } }
+
+  func showUploadResult(_ detail: String, success: Bool, sound: Bool = false) {
+    let id = queue.begin(detail, phase: success ? .copied : .uploadIssue)
+    pendingSoundID = sound ? id : nil
+    render()
+  }
+
+  // Only count time on screen. A capture can hide an already visible result, too.
+  private func scheduleExpiration(for item: ActivityQueue.Item?) {
+    let feedback = item.flatMap { $0.phase.isFeedback ? $0 : nil }
+    guard feedback?.id != expiringID else { return }
+    expiration?.cancel()
+    expiringID = feedback?.id
+    guard let feedback else { return }
+    if pendingSoundID == feedback.id {
+      pendingSoundID = nil
+      NSSound(named: "Glass")?.play()
+    }
+    expiration = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(feedback.phase == .copied ? 4 : 6)) }
+      catch { return }
+      self?.end(feedback.id)
+    }
+  }
 
   func begin(_ title: String, phase: ActivityPhase) -> UUID {
     let id = queue.begin(title, phase: phase)
@@ -147,25 +194,37 @@ final class ActivityBannerController {
     if previous != queue.items.last { render() }
   }
 
-  func end(_ id: UUID) { queue.end(id); render() }
+  func end(_ id: UUID) {
+    guard queue.items.contains(where: { $0.id == id }) else { return }
+    queue.end(id)
+    render()
+  }
   func clearVideos() { queue.clearVideos(); render() }
 
   private func render() {
-    guard !hiddenForCapture, let item = queue.items.last, let screen = NSScreen.main else {
+    guard let item = queue.visibleItem(hiddenForCapture: hiddenForCapture),
+      let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) })
+        ?? NSScreen.main ?? NSScreen.screens.first
+    else {
+      scheduleExpiration(for: nil)
       panel?.orderOut(nil)
       panel = nil
       return
     }
+    defer { scheduleExpiration(for: item) }
     let banner = ActivityBanner(item: item, count: queue.items.count) { [weak self] in
       self?.end(item.id)
     }
+    let frame = screen.visibleFrame
+    let origin = NSPoint(x: frame.maxX - 368, y: frame.maxY - 100)
     if let host = panel?.contentView as? NSHostingView<ActivityBanner> {
       host.rootView = banner
+      panel?.setFrameOrigin(origin)
+      panel?.orderFrontRegardless()
       return
     }
-    let frame = screen.visibleFrame
     let window = NSPanel(
-      contentRect: NSRect(x: frame.maxX - 368, y: frame.maxY - 100, width: 352, height: 88),
+      contentRect: NSRect(origin: origin, size: NSSize(width: 352, height: 88)),
       styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     window.isOpaque = false
     window.backgroundColor = .clear

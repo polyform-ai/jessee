@@ -24,9 +24,17 @@
                                      action:@selector(upload:) keyEquivalent:@""];
   item.target = self;
   item.representedObject = files.firstObject;
-  item.image = [[NSImage alloc] initWithContentsOfURL:
-      [NSBundle.mainBundle URLForResource:@"JesSee" withExtension:@"icns"]];
-  item.image.size = NSMakeSize(16, 16);
+  // Hand Finder a self-contained, menu-sized bitmap instead of the full app icon.
+  NSURL *url = [[NSBundle bundleForClass:self.class] URLForResource:@"JesSeeMenu" withExtension:@"png"];
+  NSImage *icon = url ? [[NSImage alloc] initWithContentsOfURL:url] : nil;
+  icon.size = NSMakeSize(16, 16);
+  item.image = icon ?: [NSImage imageWithSystemSymbolName:@"square.and.arrow.up"
+                                 accessibilityDescription:@"Upload with JesSee"];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+  if (@available(macOS 27.0, *)) {
+    item.preferredImageVisibility = NSMenuItemImageVisibilityVisible;
+  }
+#endif
   return menu;
 }
 

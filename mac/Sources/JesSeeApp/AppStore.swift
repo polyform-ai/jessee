@@ -425,13 +425,13 @@ final class AppStore: ObservableObject {
 
   func handleFile(_ url: URL, uploadOnly: Bool) {
     guard !isUploadingFile else {
-      show(.error("An upload is already in progress. Try again when it finishes."), asSystemNotification: true)
+      showUploadIssue("An upload is already in progress. Try again when it finishes.")
       return
     }
     do {
       let values = try url.resourceValues(forKeys: [.contentTypeKey, .isRegularFileKey])
       guard url.isFileURL, values.isRegularFile == true else {
-        show(.error("Choose a regular file."), asSystemNotification: true)
+        showUploadIssue("Choose a regular file.")
         return
       }
       let type = values.contentType ?? UTType(filenameExtension: url.pathExtension)
@@ -440,7 +440,7 @@ final class AppStore: ObservableObject {
         return
       }
       guard isSignedIntoPolyform else {
-        show(.error("Sign in with Polyform in Settings to share files."), asSystemNotification: true)
+        showUploadIssue("Sign in with Polyform in Settings to share files.")
         return
       }
       guard let workspace else { throw JesSeeError.outputFolderUnavailable }
@@ -462,39 +462,46 @@ final class AppStore: ObservableObject {
             if !uploadOnly, isCurrentWorkspace(workspace) { selectedCaptureID = record.id }
           }
           guard copyToPasteboard(result.link.absoluteString) else {
-            show(.error("Upload finished but the clipboard was unavailable."), asSystemNotification: true)
+            showUploadIssue("Upload finished but the clipboard was unavailable.")
             return
           }
           if saveToLibrary && result.record == nil {
-            show(.error("Link copied, but JesSee could not save this upload to the Library."), asSystemNotification: true)
+            showUploadIssue("Link copied, but JesSee could not save this upload to the Library.")
             return
           }
           confirmUpload(url.lastPathComponent)
         } catch {
-          show(.error(error.localizedDescription), asSystemNotification: true)
+          showUploadIssue(error.localizedDescription)
         }
       }
     } catch {
-      show(.error(error.localizedDescription), asSystemNotification: true)
+      showUploadIssue(error.localizedDescription)
     }
   }
 
   func copyUploadLink(_ record: CaptureRecord) {
     guard let link = record.singleUseURL else { return }
     guard copyToPasteboard(link) else {
-      show(.error("Could not write to the clipboard."))
+      showUploadIssue("Could not write to the clipboard.")
       return
     }
     confirmUpload(record.title)
   }
 
+  private func showUploadIssue(_ message: String) {
+    show(.error(message))
+    activities.showUploadResult(message, success: false)
+  }
+
   private func confirmUpload(_ name: String) {
     show(.success("One-time link copied to clipboard."))
+    showCopyBanner(name)
+  }
+
+  func showCopyBanner(_ name: String) {
     guard UserDefaults.standard.object(forKey: "notifyLinkCopied") as? Bool ?? true else { return }
-    postSystemNotification(
-      title: "Link copied to clipboard", body: "\(name) · One-time download link",
-      identifier: "upload-\(UUID().uuidString)",
-      sound: UserDefaults.standard.bool(forKey: "uploadSound"))
+    activities.showUploadResult(
+      name, success: true, sound: UserDefaults.standard.bool(forKey: "uploadSound"))
   }
 
   func startRecording() {
