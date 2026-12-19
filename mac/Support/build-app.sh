@@ -113,6 +113,19 @@ else
   sign_arguments=(--force --options runtime --sign "$signing_identity")
 fi
 
+finder="$app_dir/Contents/PlugIns/JesSeeFinder.appex/Contents"
+mkdir -p "$finder/MacOS" "$finder/Resources"
+cp "$repo_dir/mac/Finder/Info.plist" "$finder/Info.plist"
+cp "$app_dir/Contents/Resources/JesSee.icns" "$finder/Resources/"
+for key in CFBundleVersion CFBundleShortVersionString; do
+  version=$(plutil -extract "$key" raw "$app_dir/Contents/Info.plist")
+  plutil -insert "$key" -string "$version" "$finder/Info.plist"
+done
+xcrun clang -fobjc-arc -fapplication-extension -mmacosx-version-min=15.0 -arch arm64 -arch x86_64 \
+  -framework FinderSync -framework Cocoa -e _NSExtensionMain "$repo_dir/mac/Finder/JesSeeFinder.m" \
+  -o "$finder/MacOS/JesSeeFinder"
+codesign "${sign_arguments[@]}" --entitlements "$repo_dir/mac/Finder/JesSeeFinder.entitlements" "$app_dir/Contents/PlugIns/JesSeeFinder.appex"
+
 codesign --deep "${sign_arguments[@]}" "$app_dir/Contents/Frameworks/Sparkle.framework"
 codesign "${sign_arguments[@]}" --entitlements "$repo_dir/mac/Support/JesSee.entitlements" --identifier ai.polyform.jessee.mac "$app_dir"
 codesign --verify --deep --strict "$app_dir"

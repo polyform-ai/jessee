@@ -27,14 +27,15 @@ public actor CaptureWorkspace {
   }
 
   public func uploadFile(
-    from source: URL, publish: @Sendable (URL) async throws -> URL
+    from source: URL, saveToLibrary: Bool = true, publish: @Sendable (URL) async throws -> URL
   ) async throws -> (link: URL, record: CaptureRecord?) {
     // Finder can launch us before the initial authenticated Library load.
-    if !hasLoaded { _ = try load() }
+    if saveToLibrary && !hasLoaded { _ = try load() }
     let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
     guard source.isFileURL, values.isRegularFile == true, values.isSymbolicLink != true else {
       throw JesSeeError.sourceUnavailable(source.path)
     }
+    if !saveToLibrary { return (try await publish(source), nil) }
     let name = source.lastPathComponent
     var record = CaptureRecord(
       title: name, source: .uploadedFile, stage: .ready, mediaFilename: "original/" + name)

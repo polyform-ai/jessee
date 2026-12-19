@@ -114,12 +114,12 @@ final class RecordingOverlayController {
     overlay.orderFrontRegardless()
     annotationPanel = overlay
 
-    let hudWidth: CGFloat = min(660, max(360, recordingFrame.width - 24))
+    let hudWidth: CGFloat = min(436, max(375, recordingFrame.width - 24))
     let hudFrame = NSRect(
       x: recordingFrame.midX - hudWidth / 2,
       y: recordingFrame.minY + 18,
       width: hudWidth,
-      height: 174)
+      height: 150)
     let hud = NSPanel(
       contentRect: hudFrame,
       styleMask: [.borderless, .nonactivatingPanel],
@@ -313,11 +313,11 @@ private struct RecordingHUDView: View {
   let clear: () -> Void
   let redo: () -> Void
   let stop: () -> Void
-  @State private var hoveredControl: String?
+  @State private var hoveringStop = false
 
   var body: some View {
     VStack(spacing: 8) {
-      HStack(spacing: 9) {
+      HStack(spacing: 4) {
         Circle().fill(.red).frame(width: 9, height: 9)
         RecordingElapsedTime(startedAt: model.startedAt)
           .font(.system(size: 14, weight: .bold))
@@ -326,30 +326,25 @@ private struct RecordingHUDView: View {
         Divider().frame(height: 24)
         RecordingToolButton(
           title: "Draw", shortcut: "⌥D", systemImage: "pencil.tip",
-          isActive: model.tool == .pen,
-          onHover: showControl
+          isActive: model.tool == .pen
         ) { setTool(.pen) }
         RecordingToolButton(
           title: "Highlight", shortcut: "⌥H", systemImage: "highlighter",
-          isActive: model.tool == .highlight,
-          onHover: showControl
+          isActive: model.tool == .highlight
         ) { setTool(.highlight) }
         RecordingToolButton(
-          title: "Undo", shortcut: "⌥Z", systemImage: "arrow.uturn.backward",
-          onHover: showControl
+          title: "Undo", shortcut: "⌥Z", systemImage: "arrow.uturn.backward"
         ) {
           undo()
         }
         RecordingToolButton(
-          title: "Clear", shortcut: "⌥C", systemImage: "eraser",
-          onHover: showControl
+          title: "Clear", shortcut: "⌥C", systemImage: "eraser"
         ) {
           clear()
         }
         Spacer(minLength: 2)
         RecordingToolButton(
-          title: "Redo take", shortcut: "⌥R", systemImage: "arrow.counterclockwise",
-          onHover: showControl
+          title: "Redo take", shortcut: "⌥R", systemImage: "arrow.counterclockwise"
         ) {
           redo()
         }
@@ -357,12 +352,15 @@ private struct RecordingHUDView: View {
           HStack(spacing: 5) {
             Label(model.isStopping ? "Finishing…" : "Stop", systemImage: "stop.fill")
               .font(.system(size: 12, weight: .bold))
-            Text("⌥⇧S").font(.system(size: 9, weight: .bold)).opacity(0.82)
+
           }
           .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.borderedProminent).tint(.red).disabled(model.isStopping)
-        .jesseeHoverHelp("Stop and process · ⌥⇧S", onChange: showControl)
+        .jesseeHoverHelp("Stop and process · ⌥⇧S") { hoveringStop = $0 != nil }
+        .overlay(alignment: .topTrailing) {
+          if hoveringStop { RecordingTip(text: "Stop · ⌥⇧S") }
+        }
       }
       MicrophoneInputPicker(audio: audio, onSelect: onSelectInput)
         .font(.system(size: 11))
@@ -372,10 +370,6 @@ private struct RecordingHUDView: View {
           .font(.system(size: 10, weight: .semibold)).foregroundStyle(.orange)
           .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
       }
-      Text(hoveredControl ?? (model.tool == nil ? "Recording" : "Select the active tool again to return to the page"))
-        .font(.system(size: 11, weight: .medium))
-        .foregroundStyle(hoveredControl == nil ? Color.secondary : .primary)
-        .contentTransition(.opacity)
     }
     .padding(.horizontal, 13).padding(.vertical, 10)
     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
@@ -384,10 +378,18 @@ private struct RecordingHUDView: View {
         .stroke(.white.opacity(0.3), lineWidth: 1)
     )
     .padding(8)
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
   }
+}
 
-  private func showControl(_ label: String?) {
-    withAnimation(.easeOut(duration: 0.12)) { hoveredControl = label }
+private struct RecordingTip: View {
+  let text: String
+  var body: some View {
+    Text(text).font(.system(size: 11, weight: .medium))
+      .foregroundStyle(.white).padding(.horizontal, 9).padding(.vertical, 6)
+      .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 7))
+      .fixedSize().offset(y: -36).allowsHitTesting(false)
+      .accessibilityHidden(true)
   }
 }
 
@@ -426,26 +428,24 @@ private struct RecordingToolButton: View {
   let systemImage: String
   var isActive = false
   @State private var hovered = false
-  let onHover: (String?) -> Void
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
-      VStack(spacing: 1) {
-        Image(systemName: systemImage).font(.system(size: 13, weight: .semibold))
-        Text(shortcut).font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
-      }
-      .frame(minWidth: 29)
+      Image(systemName: systemImage).font(.system(size: 14, weight: .medium))
+        .frame(width: 28, height: 28).contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .padding(.vertical, 4).padding(.horizontal, 3)
     .background(
-      isActive ? Color.accentColor.opacity(0.18) : Color.primary.opacity(hovered ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 7)
+      isActive ? Color.indigo.opacity(0.17) : Color.primary.opacity(hovered ? 0.08 : 0),
+      in: RoundedRectangle(cornerRadius: 7)
     )
+    .overlay(alignment: .top) {
+      if hovered { RecordingTip(text: "\(title) · \(shortcut)") }
+    }
     .foregroundStyle(isActive ? Color.accentColor : Color.primary)
     .jesseeHoverHelp("\(title) · \(shortcut)") { message in
       withAnimation(.easeOut(duration: 0.12)) { hovered = message != nil }
-      onHover(message)
     }
     .accessibilityLabel(title)
     .accessibilityHint("Shortcut \(shortcut)")

@@ -38,6 +38,7 @@ private struct RecorderMenuIcon: View {
   @ObservedObject private var recorder: RecordingCoordinator
   @Environment(\.openWindow) private var openWindow
   @Environment(\.openSettings) private var openSettings
+  @AppStorage("jesseeAppearance") private var appearance = "System"
   @State private var handledLaunchRequest = false
 
   init(store: AppStore) {
@@ -60,6 +61,13 @@ private struct RecorderMenuIcon: View {
         default:
           Label("JesSee", systemImage: "viewfinder.circle.fill")
         }
+      }
+    }
+    .onChange(of: appearance, initial: true) { _, value in
+      switch value {
+      case "Dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+      case "Light": NSApp.appearance = NSAppearance(named: .aqua)
+      default: NSApp.appearance = nil
       }
     }
     .task {

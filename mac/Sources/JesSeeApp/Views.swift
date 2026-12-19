@@ -1,4 +1,5 @@
 import AppKit
+import FinderSync
 import JesSeeCore
 import SwiftUI
 
@@ -20,9 +21,9 @@ struct MenuPopoverView: View {
           SetupView(store: store)
         }
       }
-      .padding(18)
+      .padding(14)
     }
-    .frame(width: 390)
+    .frame(width: 368)
     .background(Color(nsColor: .windowBackgroundColor))
     .overlay(alignment: .top) { NoticeView(notice: store.notice).padding(.top, 58) }
   }
@@ -38,46 +39,23 @@ private struct HeaderView: View {
   @ObservedObject var store: AppStore
   let openLibrary: () -> Void
   @Environment(\.openSettings) private var openSettings
-  @State private var hoveredAction: String?
-
   var body: some View {
-    VStack(spacing: 5) {
-      HStack(spacing: 11) {
-        ZStack {
-          RoundedRectangle(cornerRadius: 10).fill(accent.opacity(0.12))
-          Image(nsImage: NSApplication.shared.applicationIconImage)
-            .resizable().scaledToFit()
-        }
-        .frame(width: 36, height: 36)
-        VStack(alignment: .leading, spacing: 1) {
-          Text("JesSee").font(.headline)
-          Text(hoveredAction ?? "Capture and share")
-            .font(.caption).foregroundStyle(hoveredAction == nil ? Color.secondary : accent)
-            .contentTransition(.opacity)
-        }
-        Spacer()
-        if store.isConfigured {
-          Button(action: openLibrary) { Image(systemName: "books.vertical") }
-            .jesseeHoverHelp("Open Library", onChange: showAction)
-          Button(action: SoftwareUpdateController.shared.checkForUpdates) {
-            Image(systemName: "arrow.triangle.2.circlepath")
-          }.jesseeHoverHelp("Check for Updates", onChange: showAction)
-          Button(action: presentSettings) { Image(systemName: "gearshape") }
-            .jesseeHoverHelp("Settings", onChange: showAction)
-          Button {
-            NSApp.terminate(nil)
-          } label: {
-            Image(systemName: "power")
-          }.jesseeHoverHelp("Quit JesSee", onChange: showAction)
-        }
+    HStack(spacing: 10) {
+      Image(nsImage: NSApplication.shared.applicationIconImage)
+        .resizable().frame(width: 32, height: 32)
+      Text("JesSee").font(.system(size: 15, weight: .semibold))
+      Spacer()
+      if store.isConfigured {
+        Button(action: openLibrary) { Image(systemName: "books.vertical") }.help("Open Library")
+        Button(action: presentSettings) { Image(systemName: "gearshape") }.help("Settings")
+        Menu {
+          Button("Check for Updates…") { SoftwareUpdateController.shared.checkForUpdates() }
+          Button("Quit JesSee") { NSApp.terminate(nil) }
+        } label: { Image(systemName: "ellipsis") }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("More options")
       }
     }
-    .buttonStyle(.borderless)
-    .padding(14)
-  }
-
-  private func showAction(_ message: String?) {
-    withAnimation(.easeOut(duration: 0.1)) { hoveredAction = message }
+    .buttonStyle(.borderless).padding(.horizontal, 15).padding(.vertical, 10)
   }
 
   private func presentSettings() {
@@ -134,7 +112,7 @@ private struct HomeView: View {
         StartCard(store: store)
       }
 
-      GuideView()
+      Divider()
       RecentCapturesView(store: store, openLibrary: openLibrary)
     }
   }
@@ -145,36 +123,13 @@ private struct StartCard: View {
 
   var body: some View {
     VStack(spacing: 10) {
-      CaptureActionButton(
-        title: "Start recording",
-        detail: "Show and explain anything on your Mac",
-        systemImage: "record.circle.fill",
-        shortcut: "⌥⇧S",
-        style: .primary,
-        help: "Choose a window, app, or display to record",
+      captureButton("Start recording", icon: "record.circle", shortcut: "⌥⇧S", primary: true,
         action: store.startRecording)
-      CaptureActionButton(
-        title: store.isSavingScreenshot ? "Saving screenshot…" : "Capture screenshot",
-        detail: store.isSignedIntoPolyform
-          ? "Upload, copy its URL, then choose URL or PDF"
-          : "Save to Library for markup, text, and PDF",
-        systemImage: "camera.viewfinder",
-        shortcut: "⌥⇧C",
-        style: .secondary,
-        isLoading: store.isSavingScreenshot,
-        isDisabled: store.isSavingScreenshot,
-        help: store.isSignedIntoPolyform
-          ? "Capture an area or window, upload it, and copy its public URL"
-          : "Capture an area or window and open it in your Library",
-        action: store.captureScreenshotLink)
-      Button(action: store.importFile) {
-        Label(
-          store.isUploadingFile ? "Uploading file…" : "Import file",
-          systemImage: "square.and.arrow.down")
-          .frame(maxWidth: .infinity).padding(.vertical, 4)
-      }
-      .buttonStyle(.bordered).controlSize(.large)
-      .disabled(store.isUploadingFile)
+        .help("Choose a window, app, or display to record")
+      captureButton(store.isSavingScreenshot ? "Saving…" : "Screenshot", icon: "camera.viewfinder",
+        shortcut: "⌥⇧C", primary: false, action: store.captureScreenshotLink)
+        .disabled(store.isSavingScreenshot)
+        .help(store.isSignedIntoPolyform ? "Capture and copy a public screenshot URL" : "Capture to the Library")
       HStack(spacing: 8) {
         Image(systemName: "mic")
           .foregroundStyle(.tertiary)
@@ -192,89 +147,26 @@ private struct StartCard: View {
     }
   }
 
-}
 
-private enum CaptureActionStyle {
-  case primary
-  case secondary
-}
-
-private struct CaptureActionButton: View {
-  let title: String
-  let detail: String
-  let systemImage: String
-  let shortcut: String
-  let style: CaptureActionStyle
-  var isLoading = false
-  var isDisabled = false
-  let help: String
-  let action: () -> Void
-
-  var body: some View {
+  private func captureButton(
+    _ title: String, icon: String, shortcut: String, primary: Bool, action: @escaping () -> Void
+  ) -> some View {
     Button(action: action) {
-      HStack(spacing: 12) {
-        ZStack {
-          RoundedRectangle(cornerRadius: 10)
-            .fill(style == .primary ? Color.white.opacity(0.16) : accent.opacity(0.1))
-          if isLoading {
-            ProgressView().controlSize(.small)
-              .tint(style == .primary ? .white : accent)
-          } else {
-            Image(systemName: systemImage)
-              .font(.system(size: 18, weight: .semibold))
-              .foregroundStyle(style == .primary ? .white : accent)
-          }
-        }
-        .frame(width: 38, height: 38)
-
-        VStack(alignment: .leading, spacing: 2) {
-          Text(title).font(.subheadline.weight(.semibold))
-          Text(detail)
-            .font(.caption)
-            .foregroundStyle(style == .primary ? Color.white.opacity(0.78) : .secondary)
-            .lineLimit(2)
-        }
-        Spacer(minLength: 8)
-        Text(shortcut)
-          .font(.caption2.weight(.bold))
-          .padding(.horizontal, 8)
-          .padding(.vertical, 5)
-          .background(
-            style == .primary ? Color.white.opacity(0.15) : Color.primary.opacity(0.055),
-            in: Capsule())
+      HStack(spacing: 9) {
+        Image(systemName: icon).font(.system(size: primary ? 17 : 15))
+        Text(title).font(.system(size: primary ? 14 : 12, weight: .semibold))
+        Spacer()
+        Text(shortcut).font(.system(size: 11, weight: .medium)).tracking(1)
+          .padding(.horizontal, 7).padding(.vertical, 3)
+          .background(Color.primary.opacity(0.09), in: RoundedRectangle(cornerRadius: 5))
       }
-      .foregroundStyle(style == .primary ? .white : .primary)
-      .padding(.horizontal, 13)
-      .padding(.vertical, 11)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .contentShape(RoundedRectangle(cornerRadius: 14))
-    }
-    .buttonStyle(.plain)
-    .background {
-      if style == .primary {
-        LinearGradient(
-          colors: [accent, Color(red: 0.25, green: 0.36, blue: 0.93)],
-          startPoint: .topLeading,
-          endPoint: .bottomTrailing)
-      } else {
-        Color(nsColor: .controlBackgroundColor)
-      }
-    }
-    .clipShape(RoundedRectangle(cornerRadius: 14))
-    .overlay {
-      RoundedRectangle(cornerRadius: 14)
-        .stroke(
-          style == .primary ? Color.white.opacity(0.12) : accent.opacity(0.2),
-          lineWidth: 1)
-    }
-    .shadow(
-      color: style == .primary ? accent.opacity(0.2) : .clear,
-      radius: 9,
-      y: 4)
-    .disabled(isDisabled)
-    .opacity(isDisabled ? 0.72 : 1)
-    .help("\(help) · \(shortcut)")
-    .accessibilityHint(help)
+      .padding(.horizontal, 14).frame(height: primary ? 46 : 34)
+      .foregroundStyle(primary ? Color.white : Color.primary)
+      .background((primary ? accent : Color(nsColor: .controlBackgroundColor)).gradient,
+        in: RoundedRectangle(cornerRadius: 11))
+      .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.primary.opacity(0.08)))
+      .contentShape(Rectangle())
+    }.buttonStyle(.plain)
   }
 }
 
@@ -322,33 +214,6 @@ private struct RecordingControls: View {
 
 }
 
-private struct GuideView: View {
-  private let steps = [
-    ("1", "Frame it", "Say what you want the reader to understand."),
-    ("2", "Show it", "Move through the important states at a steady pace."),
-    ("3", "Land it", "Finish with the decision, request, or next step."),
-  ]
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      Text("A simple recording guide").font(.subheadline.weight(.semibold))
-      ForEach(steps, id: \.0) { step in
-        HStack(alignment: .top, spacing: 10) {
-          Text(step.0).font(.caption.weight(.bold)).foregroundStyle(accent)
-            .frame(width: 22, height: 22).background(accent.opacity(0.12), in: Circle())
-          VStack(alignment: .leading, spacing: 1) {
-            Text(step.1).font(.subheadline.weight(.semibold))
-            Text(step.2).font(.caption).foregroundStyle(.secondary).fixedSize(
-              horizontal: false, vertical: true)
-          }
-        }
-      }
-    }
-    .padding(14).frame(maxWidth: .infinity, alignment: .leading)
-    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
-  }
-}
-
 private struct RecentCapturesView: View {
   @ObservedObject var store: AppStore
   let openLibrary: (String?) -> Void
@@ -359,7 +224,7 @@ private struct RecentCapturesView: View {
         Text("Recent").font(.subheadline.weight(.semibold))
         Spacer()
         if !store.captures.isEmpty {
-          Button("See all in Library") { openLibrary(nil) }.buttonStyle(.link)
+          Button("View Library") { openLibrary(nil) }.buttonStyle(.link)
         }
       }
       if store.recentCaptures.isEmpty {
@@ -378,21 +243,50 @@ private struct CaptureRow: View {
   let record: CaptureRecord
   @ObservedObject var store: AppStore
   let openEditor: () -> Void
+  @State private var hovered = false
+  @FocusState private var focused: Bool
 
   var body: some View {
-    HStack(spacing: 4) {
-      Button(action: openEditor) {
-        LibraryItem(record: record, store: store)
+    HStack(spacing: 2) {
+      Button(action: openEditor) { LibraryItem(record: record, store: store, inMenu: true) }
+        .buttonStyle(.plain)
+      HStack(spacing: 0) {
+        if hovered || focused {
+          if record.singleUseURL != nil {
+            action("link", "Copy one-time link") { store.copyUploadLink(record) }
+          } else if record.source == .screenshot, record.publicImageURL != nil {
+            action("link", "Copy saved screenshot link") {
+              Task { if await store.copyPublicImageURL(recordID: record.id) == nil { openEditor() } }
+            }
+          } else if record.pdfFilename != nil {
+            action("doc.richtext", "Open PDF") { store.openPDF(record) }
+          }
+          action("folder", "Show in Finder") { store.reveal(record) }
+        }
+        Menu {
+          ItemActions(record: record, store: store)
+        } label: {
+          Image(systemName: "ellipsis").frame(width: 26, height: 26)
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("More actions")
       }
-      .buttonStyle(.plain)
-      Menu {
-        ItemActions(record: record, store: store)
-      } label: {
-        Image(systemName: "ellipsis").frame(width: 24, height: 24)
-      }
-      .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-      .help("More actions")
+      .padding(3)
+      .background(hovered || focused ? Color(nsColor: .controlBackgroundColor) : .clear,
+        in: RoundedRectangle(cornerRadius: 9))
+      .padding(.trailing, 5)
     }
+    .focused($focused)
+    .background(accent.opacity(hovered || focused ? 0.09 : 0), in: RoundedRectangle(cornerRadius: 11))
+    .jesseeHoverHelp(record.title) { label in
+      withAnimation(.easeOut(duration: 0.14)) { hovered = label != nil }
+    }
+  }
+
+  private func action(_ icon: String, _ title: String, perform: @escaping () -> Void) -> some View {
+    Button(action: perform) {
+      Image(systemName: icon).frame(width: 27, height: 26).contentShape(Rectangle())
+    }.buttonStyle(.borderless).help(title).accessibilityLabel(title)
   }
 }
 
@@ -428,6 +322,7 @@ private struct ItemActions: View {
 private struct LibraryItem: View {
   let record: CaptureRecord
   @ObservedObject var store: AppStore
+  var inMenu = false
   @State private var hovered = false
 
   var body: some View {
@@ -456,7 +351,7 @@ private struct LibraryItem: View {
       if record.stage.isProcessing { ProgressView().controlSize(.small) }
     }
     .padding(6)
-    .background(Color.primary.opacity(hovered ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 10))
+    .background(Color.primary.opacity(hovered && !inMenu ? 0.055 : 0), in: RoundedRectangle(cornerRadius: 10))
     .contentShape(Rectangle())
     .jesseeHoverHelp(record.title + " · " + kind.label) { value in
       withAnimation(.easeOut(duration: 0.14)) { hovered = value != nil }
@@ -1108,8 +1003,11 @@ private struct CaptureDetailView: View {
         .id(loadedStory.editorID)
       } else if record.stage.isProcessing {
         VStack(spacing: 14) {
-          ProgressView().controlSize(.large)
-          Text("JesSee is building the story in the background…").foregroundStyle(.secondary)
+          if let phase = ActivityPhase(record) {
+            Text(phase.label).font(.headline)
+            ActivityProgress(phase: phase).id(phase).frame(width: 256)
+            Text("You can keep working while JesSee finishes.").foregroundStyle(.secondary)
+          }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
         ContentUnavailableView(
@@ -1235,14 +1133,166 @@ struct WelcomeView: View {
   }
 }
 
+private enum PreferencePage: String, CaseIterable, Identifiable {
+  case general = "General", sharing = "Sharing", recording = "Recording", shortcuts = "Shortcuts"
+  case ai = "AI processing", privacy = "Privacy", updates = "Updates"
+  var id: Self { self }
+  var symbol: String {
+    switch self {
+    case .general: "gearshape"
+    case .sharing: "square.and.arrow.up"
+    case .recording: "record.circle"
+    case .shortcuts: "keyboard"
+    case .ai: "sparkles"
+    case .privacy: "lock"
+    case .updates: "arrow.triangle.2.circlepath"
+    }
+  }
+}
+
 struct SettingsView: View {
   @ObservedObject var store: AppStore
+  @State private var page: PreferencePage = .general
+  @State private var finderEnabled = false
   @State private var key = ""
   @State private var apiSaved = false
   @State private var apiError: String?
+  @AppStorage("saveUploads") private var saveUploads = true
+  @AppStorage("notifyLinkCopied") private var notifyLinkCopied = true
+  @AppStorage("uploadSound") private var uploadSound = false
+  @AppStorage("disablePageLinks") private var disablePageLinks = false
+  @AppStorage("jesseeAppearance") private var appearance = "System"
 
   var body: some View {
-    Form {
+    HStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 4) {
+        HStack {
+          Image(nsImage: NSApplication.shared.applicationIconImage)
+            .resizable().frame(width: 29, height: 29)
+          Text("JesSee").font(.headline)
+        }.padding(.bottom, 14)
+        ForEach(PreferencePage.allCases) { item in
+          Button {
+            page = item
+          } label: {
+            HStack(spacing: 9) {
+              Image(systemName: item.symbol).frame(width: 18)
+              Text(item.rawValue)
+              Spacer()
+            }
+            .padding(9).contentShape(Rectangle())
+            .foregroundStyle(item == page ? Color.white : .primary)
+            .background(item == page ? accent : .clear, in: RoundedRectangle(cornerRadius: 8))
+          }.buttonStyle(.plain)
+        }
+        Spacer()
+      }.padding(14).frame(width: 181).background(.regularMaterial)
+      Divider()
+      VStack(alignment: .leading, spacing: 0) {
+        Text(page.rawValue).font(.title2.bold()).padding(.leading, 21).padding(.top, 19)
+        Form {
+          switch page {
+          case .general: general
+          case .sharing: sharing
+          case .recording: recording
+          case .shortcuts: shortcuts
+          case .ai: ai
+          case .privacy: privacy
+          case .updates: updates
+          }
+        }.formStyle(.grouped).toggleStyle(.switch).tint(accent)
+      }
+    }
+    .frame(width: 720, height: 550)
+    .onAppear { finderEnabled = FIFinderSyncController.isExtensionEnabled }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      finderEnabled = FIFinderSyncController.isExtensionEnabled
+    }
+  }
+
+  @ViewBuilder private var shortcuts: some View {
+    Section("Capture") {
+      LabeledContent("Start or stop recording", value: "⌥⇧S")
+      LabeledContent("Screenshot", value: "⌥⇧C")
+    }
+    Section("During recording") {
+      LabeledContent("Draw", value: "⌥D")
+      LabeledContent("Highlight", value: "⌥H")
+      LabeledContent("Undo", value: "⌥Z")
+      LabeledContent("Clear annotations", value: "⌥C")
+      LabeledContent("Redo take", value: "⌥R")
+    }
+  }
+
+  @ViewBuilder private var general: some View {
+      Section("App") {
+        Toggle(
+          "Open JesSee at login",
+          isOn: Binding(
+            get: { store.configuration.openAtLogin },
+            set: { store.setOpenAtLogin($0) }
+          )
+        )
+        Text(
+          store.openAtLoginNeedsApproval
+            ? "macOS needs your approval in System Settings → General → Login Items."
+            : "JesSee starts with your Mac so the Library and menu-bar shortcuts are ready."
+        ).font(.caption).foregroundStyle(.secondary)
+      }
+      Section("Library") {
+        Text(
+          store.configuration.outputFolderPath.isEmpty
+            ? "No folder chosen" : store.configuration.outputFolderPath
+        ).font(.caption).textSelection(.enabled)
+        Button("Choose a different folder") { _ = store.chooseOutputFolder() }
+      }
+      Toggle("Save uploads to Library", isOn: $saveUploads)
+      Picker("Appearance", selection: $appearance) {
+        ForEach(["System", "Light", "Dark"], id: \.self) { Text($0) }
+      }
+  }
+
+  @ViewBuilder private var sharing: some View {
+      if store.isPublicLinkPublishingAvailable {
+        Section("Public links") {
+          Text(
+            "Sign in with Polyform to upload a screenshot or finished PDF, generate a public URL, and copy it for sharing. Your local story and source files stay on this Mac."
+          )
+          .font(.caption).foregroundStyle(.secondary)
+          PolyformAuthenticationControls(store: store, allowsSignOut: true)
+        }
+      }
+      Section("Finder") {
+        LabeledContent("Upload with JesSee", value: finderEnabled ? "Enabled" : "Services only")
+        Text("Right-click a file to copy a one-time download link. You can also use Services → Upload with JesSee.")
+          .font(.caption).foregroundStyle(.secondary)
+        Button("Manage Finder extension…") { FIFinderSyncController.showExtensionManagementInterface() }
+      }
+      Section("File uploads") {
+        Toggle("Notify when a link is copied", isOn: $notifyLinkCopied)
+        Toggle("Play a sound", isOn: $uploadSound).disabled(!notifyLinkCopied)
+      }
+  }
+
+  @ViewBuilder private var recording: some View {
+      Section("Recording") {
+        RecordingMicrophonePicker(recorder: store.recorder)
+        LabeledContent("Microphone", value: store.microphoneAllowed ? "Enabled" : "Needs access")
+        if !store.microphoneAllowed {
+          Button("Enable microphone") {
+            Task {
+              if !(await store.requestMicrophone()) { store.openMicrophoneSettings() }
+            }
+          }
+        }
+        Toggle("Save page URLs with images", isOn: Binding(
+          get: { !disablePageLinks }, set: { disablePageLinks = !$0 }))
+        Text("Applies to new captures in supported browsers. Review page URLs before sharing your story.")
+          .font(.caption).foregroundStyle(.secondary)
+      }
+  }
+
+  @ViewBuilder private var ai: some View {
       Section("AI processing") {
         AIProviderModeSelector(
           selection: store.configuration.aiProviderMode,
@@ -1285,51 +1335,9 @@ struct SettingsView: View {
           }
         }
       }
-      if store.isPublicLinkPublishingAvailable {
-        Section("Public links") {
-          Text(
-            "Sign in with Polyform to upload a screenshot or finished PDF, generate a public URL, and copy it for sharing. Your local story and source files stay on this Mac."
-          )
-          .font(.caption).foregroundStyle(.secondary)
-          PolyformAuthenticationControls(store: store, allowsSignOut: true)
-        }
-      }
-      Section("App") {
-        Toggle(
-          "Open JesSee at login",
-          isOn: Binding(
-            get: { store.configuration.openAtLogin },
-            set: { store.setOpenAtLogin($0) }
-          )
-        )
-        Text(
-          store.openAtLoginNeedsApproval
-            ? "macOS needs your approval in System Settings → General → Login Items."
-            : "JesSee starts with your Mac so the Library and menu-bar shortcuts are ready."
-        ).font(.caption).foregroundStyle(.secondary)
-      }
-      Section("Library") {
-        Text(
-          store.configuration.outputFolderPath.isEmpty
-            ? "No folder chosen" : store.configuration.outputFolderPath
-        ).font(.caption).textSelection(.enabled)
-        Button("Choose a different folder") { _ = store.chooseOutputFolder() }
-      }
-      Section("Recording") {
-        RecordingMicrophonePicker(recorder: store.recorder)
-        LabeledContent("Microphone", value: store.microphoneAllowed ? "Enabled" : "Needs access")
-        if !store.microphoneAllowed {
-          Button("Enable microphone") {
-            Task {
-              if !(await store.requestMicrophone()) { store.openMicrophoneSettings() }
-            }
-          }
-        }
-        Text(
-          "You choose one window, app, or display each time. On macOS 15.2 or newer, when a supported browser is active, JesSee also reads its current webpage URL so the finished story keeps its source. macOS may ask for browser access the first time."
-        )
-          .font(.caption).foregroundStyle(.secondary)
-      }
+  }
+
+  @ViewBuilder private var privacy: some View {
       Section("Privacy") {
         Toggle(
           "Share selected screenshots for story creation",
@@ -1354,13 +1362,14 @@ struct SettingsView: View {
           "Analytics are on by default. Turn on this opt-out to stop sharing and remove local analytics identifiers. JesSee sends completed feature names, app version, counts, and a random installation ID directly to Google Analytics. After Polyform sign-in, events also use an opaque account ID. Your email, recordings, screenshots, narration, story text, filenames, and API keys are never sent."
         ).font(.caption).foregroundStyle(.secondary)
       }
+  }
+
+  @ViewBuilder private var updates: some View {
       Section("Software Updates") {
         LabeledContent("Installed", value: SoftwareUpdateController.shared.displayVersion)
         Button("Check for Updates…") { SoftwareUpdateController.shared.checkForUpdates() }
         Text("JesSee checks for signed updates automatically and lets you install them in place.")
           .font(.caption).foregroundStyle(.secondary)
       }
-    }
-    .formStyle(.grouped).padding().frame(width: 620, height: 720)
   }
 }
