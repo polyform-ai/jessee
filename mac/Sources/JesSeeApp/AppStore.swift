@@ -488,7 +488,7 @@ final class AppStore: ObservableObject {
     confirmUpload(record.title)
   }
 
-  private func showUploadIssue(_ message: String) {
+  func showUploadIssue(_ message: String) {
     show(.error(message))
     activities.showUploadResult(message, success: false)
   }

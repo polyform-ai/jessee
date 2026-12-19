@@ -153,6 +153,9 @@ private struct ActivityBanner: View {
 final class ActivityBannerController {
   private var queue = ActivityQueue()
   private var panel: NSPanel?
+  var visiblePhase: ActivityPhase? {
+    panel?.isVisible == true ? queue.visibleItem(hiddenForCapture: hiddenForCapture)?.phase : nil
+  }
   private var expiration: Task<Void, Never>?
   private var expiringID: UUID?
   private var pendingSoundID: UUID?

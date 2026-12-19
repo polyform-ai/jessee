@@ -1272,7 +1272,7 @@ struct SettingsView: View {
         LabeledContent("Upload with JesSee", value: finderEnabled ? "Enabled" : "Extension off")
         Text(finderEnabled
           ? "Right-click a file and choose Upload with JesSee to copy a one-time download link."
-          : "Turn on JesSee in Extensions to see its icon in Finder. The Services menu uses a text-only shortcut.")
+          : "Turn on JesSee in Extensions to see its icon in Finder. You can also use Services → Copy One-Time Link via JesSee.")
           .font(.caption).foregroundStyle(.secondary)
         Button(finderEnabled ? "Manage Finder extension…" : "Set up Finder extension…") { FIFinderSyncController.showExtensionManagementInterface() }
       }

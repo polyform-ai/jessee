@@ -36,11 +36,13 @@
     <string>JesSee records only the window, app, or display you choose.</string>
     <key>NSHumanReadableCopyright</key>
     <string>Copyright © 2026 Polyform. MIT License.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>JesSee needs access to upload the Desktop file you selected in Finder.</string>
     <key>NSServices</key>
     <array>
         <dict>
             <key>NSMenuItem</key>
-            <dict><key>default</key><string>Upload with JesSee</string></dict>
+            <dict><key>default</key><string>Copy One-Time Link via JesSee</string></dict>
             <key>NSMessage</key>
             <string>uploadWithJessee</string>
             <key>NSPortName</key>

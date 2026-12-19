@@ -36,6 +36,11 @@ fi
 ditto "$sparkle_framework" "$app_dir/Contents/Frameworks/Sparkle.framework"
 /usr/bin/install_name_tool -add_rpath @executable_path/../Frameworks "$app_dir/Contents/MacOS/JesSee"
 
+# Local app bundles otherwise compete with the installed Services provider.
+if [[ "${JESSEE_DISTRIBUTION:-0}" != "1" ]]; then
+  plutil -remove NSServices "$app_dir/Contents/Info.plist"
+fi
+
 if [[ -n "${JESSEE_VERSION:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $JESSEE_VERSION" "$app_dir/Contents/Info.plist"
 fi
