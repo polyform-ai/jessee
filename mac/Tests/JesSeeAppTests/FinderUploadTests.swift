@@ -53,6 +53,21 @@ private struct FinderFixture {
   #expect(saved.count == 1)
   #expect(saved.first?.title == source.lastPathComponent)
   #expect(saved.first?.singleUseURL == result.link.absoluteString)
+
+  _ = NSApplication.shared
+  let board = NSPasteboard.withUniqueName()
+  defer { board.releaseGlobally() }
+  let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+  let banners = ActivityBannerController()
+  defer { banners.hiddenForCapture = true }
+  let progress = banners.begin(source.lastPathComponent, phase: .upload)
+  let notice = AppStore.finishUpload(
+    result.link.absoluteString, name: source.lastPathComponent, activities: banners,
+    pasteboard: board, preferences: defaults)
+  banners.end(progress)
+  #expect(notice == .success("One-time link copied to clipboard."))
+  #expect(board.string(forType: .string) == saved.first?.singleUseURL)
+  #expect(banners.visiblePhase == .copied)
 }
 
 @MainActor
@@ -98,14 +113,26 @@ private struct FinderFixture {
 }
 
 @MainActor
-@Test func finderResultBannersAreVisibleForSuccessAndFailure() throws {
+@Test func finderShowsAnIssueIfHistoryFailsEvenWhenCopyBannersAreOff() throws {
   _ = NSApplication.shared
+  let board = NSPasteboard.withUniqueName()
+  defer { board.releaseGlobally() }
+  let suite = UUID().uuidString
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  defaults.set(false, forKey: "notifyLinkCopied")
   let banners = ActivityBannerController()
   defer { banners.hiddenForCapture = true }
-  let progress = banners.begin("JesSee test.rtf", phase: .upload)
-  banners.showUploadResult("JesSee test.rtf", success: true)
-  banners.end(progress)
-  #expect(banners.visiblePhase == .copied)
-  banners.showUploadResult("Could not upload the file.", success: false)
+  let link = "https://example.com/one-time"
+  _ = AppStore.finishUpload(link, name: "Test", activities: banners,
+                            pasteboard: board, preferences: defaults)
+  #expect(banners.visiblePhase == nil)
+  let issue = AppStore.finishUpload(link, name: "Test", historyFailed: true,
+    activities: banners, pasteboard: board, preferences: defaults)
+  guard case .error = issue else {
+    Issue.record("Expected a visible upload issue")
+    return
+  }
+  #expect(board.string(forType: .string) == link)
   #expect(banners.visiblePhase == .uploadIssue)
 }
